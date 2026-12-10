@@ -33,17 +33,34 @@ def batches(lines, limit=7000):
         yield part
 
 
+def resolve_judge_client(
+    model,
+    provider="ollama",
+    *,
+    schema,
+    judge_spec=None,
+    judge_client=None,
+):
+    if judge_client is not None:
+        return judge_client
+    if judge_spec is not None:
+        return build_client(judge_spec, schema=schema)
+    return client("judge", provider, model, schema=schema)
+
+
 class Judge:
     def __init__(
         self, model, cache, provider="ollama", *, judge_spec=None, judge_client=None
     ):
-        if judge_client is not None:
-            self.client = judge_client
-        elif judge_spec is not None:
-            self.client = build_client(judge_spec, schema=SCHEMA)
+        self.client = resolve_judge_client(
+            model,
+            provider,
+            schema=SCHEMA,
+            judge_spec=judge_spec,
+            judge_client=judge_client,
+        )
+        if judge_client is None and judge_spec is not None:
             provider = judge_spec.provider
-        else:
-            self.client = client("judge", provider, model, schema=SCHEMA)
         self.provider = (provider, getattr(self.client, "endpoint_id", None))
         self.cache = cache
         self.saved = {}

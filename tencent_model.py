@@ -17,6 +17,8 @@ from urllib.request import getproxies_environment, proxy_bypass_environment
 
 from octop_memory.ports.llm import LLMClientError
 
+from providers.metering import normalize_usage
+
 _HOST = "tokenhub.tencentmaas.com"
 TOKENHUB_BASE_URL = f"https://{_HOST}/v1"
 DEFAULT_TENCENT_MODEL = "hy4-flash"
@@ -178,21 +180,7 @@ class TencentTokenHubClient:
         self.calls += 1
         self.last_usage = None
         result = self._request("/v1/chat/completions", payload)
-        usage = result.get("usage")
-        if isinstance(usage, dict):
-            prompt_tokens = usage.get("prompt_tokens")
-            completion_tokens = usage.get("completion_tokens")
-            total_tokens = usage.get("total_tokens")
-            if isinstance(prompt_tokens, int) and isinstance(completion_tokens, int):
-                self.last_usage = {
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "total_tokens": (
-                        total_tokens
-                        if isinstance(total_tokens, int)
-                        else prompt_tokens + completion_tokens
-                    ),
-                }
+        self.last_usage = normalize_usage(result.get("usage"))
         try:
             choice = result["choices"][0]
             reason = choice["finish_reason"]

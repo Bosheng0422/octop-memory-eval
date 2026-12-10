@@ -2,8 +2,6 @@
 
 import json
 import shutil
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -11,18 +9,6 @@ from octop_memory.ports.llm import NoopLLMClient
 
 from datasets.prepare import digest, dump
 from session_memory import UserMemory
-
-
-def checkpoint(user, out, index):
-    folder = out / "checkpoints"
-    folder.mkdir(exist_ok=True)
-    target = folder / f"{index}.sqlite"
-    with (
-        closing(sqlite3.connect(user.db_path)) as source,
-        closing(sqlite3.connect(target)) as copy,
-    ):
-        source.backup(copy)
-    return digest(target)
 
 
 def recall_again(source, out, k, recall):

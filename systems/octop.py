@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import shutil
 import sqlite3
 import subprocess
@@ -16,6 +15,7 @@ from typing import Any
 
 import octop_memory
 
+from datasets.prepare import digest
 from providers.metering import MeteredLLMClient
 from runner.ingest import ReplayMemory
 from session_memory import EXTRACTION_BUDGET
@@ -193,8 +193,7 @@ class OctopMemorySystem(MemorySystem):
         ):
             source.backup(copy)
         shutil.move(tmp, dest)
-        with dest.open("rb") as stream:
-            return hashlib.file_digest(stream, "sha256").hexdigest()
+        return digest(dest)
 
     def manifest_info(self) -> dict[str, Any]:
         inner = getattr(self.client, "_inner", self.client)

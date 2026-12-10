@@ -6,9 +6,8 @@ from collections import Counter
 from datasets.catalog import PROFILES
 from datasets.prepare import dump as write_json
 from metrics.coverage import aggregate, binary
-from providers.clients import build_client, client
 
-from .judge import SUPPORT_SCHEMA, Judge, support
+from .judge import SUPPORT_SCHEMA, Judge, resolve_judge_client, support
 
 
 def visible(rendered):
@@ -173,14 +172,17 @@ def score(
         if semantic
         else None
     )
-    if offline or mode == "trace":
-        support_client = None
-    elif judge_client is not None:
-        support_client = judge_client
-    elif judge_spec is not None:
-        support_client = build_client(judge_spec, schema=SUPPORT_SCHEMA)
-    else:
-        support_client = client("judge", provider, judge_model, schema=SUPPORT_SCHEMA)
+    support_client = (
+        None
+        if offline or mode == "trace"
+        else resolve_judge_client(
+            judge_model,
+            provider,
+            schema=SUPPORT_SCHEMA,
+            judge_spec=judge_spec,
+            judge_client=judge_client,
+        )
+    )
     with (
         (out / "replay.jsonl").open(encoding="utf-8") as stream,
         (out / "scores.tmp").open("w", encoding="utf-8") as detail,

@@ -23,6 +23,8 @@ from octop_memory.types import (
     RecommendedAction,
 )
 
+from providers.metering import normalize_usage
+
 
 _MAX_SPLIT_DEPTH = 4
 _PARSE_RETRY_MARKER = "\n\n----\nYour previous response was not valid JSON."
@@ -226,18 +228,7 @@ class OllamaClient:
                         return self._retry_split(batch, payload, tier, depth)
                 raise LLMClientError("Ollama reached the generation token limit")
             if result.get("done"):
-                prompt_tokens = result.get("prompt_eval_count")
-                completion_tokens = result.get("eval_count")
-                if isinstance(prompt_tokens, int) and isinstance(
-                    completion_tokens, int
-                ):
-                    self.last_usage = {
-                        "prompt_tokens": prompt_tokens,
-                        "completion_tokens": completion_tokens,
-                        "total_tokens": prompt_tokens + completion_tokens,
-                    }
-                else:
-                    self.last_usage = None
+                self.last_usage = normalize_usage(result)
                 content = result.get("message", {}).get("content", "")
                 # Some Qwen templates put the reasoning prefix in content even
                 # when thinking was disabled. Forward the visible completion only.

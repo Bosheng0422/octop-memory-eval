@@ -14,7 +14,6 @@ class SearchHit:
     layer: str
     text: str
     score: float | None = None
-    raw_event_ids: list[str] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_snippet_dict(self) -> dict[str, Any]:

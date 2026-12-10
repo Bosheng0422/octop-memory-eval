@@ -9,15 +9,10 @@ from time import perf_counter
 
 from datasets.catalog import PROFILES
 from datasets.dialogue import users
+from datasets.prepare import dump as write_json
 from datasets.prepare import prepared
 from systems.base import MemorySystem
 from systems.octop import OctopMemorySystem
-
-
-def write_json(path, obj):
-    path.write_text(
-        json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
 
 
 def recall(user, q, k):

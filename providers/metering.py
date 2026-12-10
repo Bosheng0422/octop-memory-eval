@@ -25,7 +25,7 @@ def _percentile(sorted_values: list[float], pct: float) -> float | None:
     return round(sorted_values[idx], 3)
 
 
-def _normalize_usage(raw: Any) -> dict[str, int] | None:
+def normalize_usage(raw: Any) -> dict[str, int] | None:
     if not isinstance(raw, dict):
         return None
     prompt = raw.get("prompt_tokens")
@@ -71,7 +71,7 @@ class UsageAccumulator:
         usage: dict[str, int] | None = None,
         error_occurred: bool = False,
     ) -> None:
-        norm = _normalize_usage(usage)
+        norm = normalize_usage(usage)
         with self._lock:
             self.calls += 1
             if error_occurred:
@@ -267,7 +267,7 @@ class MeteredOpenAICompatClient:
             raise LLMClientError(
                 "OpenAICompatClient returned authentication material in a completion"
             )
-        return content, _normalize_usage(payload.get("usage"))
+        return content, normalize_usage(payload.get("usage"))
 
 
 class MeteredLLMClient:
@@ -342,7 +342,7 @@ class MeteredLLMClient:
             self.accumulator.record(latency_ms=elapsed, usage=None, error_occurred=True)
             raise
         elapsed = (time.perf_counter() - start) * 1000.0
-        usage = _normalize_usage(getattr(self._inner, "last_usage", None))
+        usage = normalize_usage(getattr(self._inner, "last_usage", None))
         self.last_usage = usage
         self.accumulator.record(latency_ms=elapsed, usage=usage, error_occurred=False)
         return text
