@@ -155,6 +155,7 @@ class OllamaClient:
         self.incomplete_responses = 0
         self.recover_extraction = recover_extraction
         self.truncation_events = []
+        self.last_usage = None
 
     def call_llm(
         self,
@@ -191,6 +192,7 @@ class OllamaClient:
                 batch = _extraction_batch(original)
                 if batch is not None and batch[0] == "candidates":
                     payload["format"] = _candidate_retry_schema()
+        self.last_usage = None
         return self._generate(payload, tier, depth=0)
 
     def _generate(self, payload, tier, depth):
@@ -224,6 +226,18 @@ class OllamaClient:
                         return self._retry_split(batch, payload, tier, depth)
                 raise LLMClientError("Ollama reached the generation token limit")
             if result.get("done"):
+                prompt_tokens = result.get("prompt_eval_count")
+                completion_tokens = result.get("eval_count")
+                if isinstance(prompt_tokens, int) and isinstance(
+                    completion_tokens, int
+                ):
+                    self.last_usage = {
+                        "prompt_tokens": prompt_tokens,
+                        "completion_tokens": completion_tokens,
+                        "total_tokens": prompt_tokens + completion_tokens,
+                    }
+                else:
+                    self.last_usage = None
                 content = result.get("message", {}).get("content", "")
                 # Some Qwen templates put the reasoning prefix in content even
                 # when thinking was disabled. Forward the visible completion only.

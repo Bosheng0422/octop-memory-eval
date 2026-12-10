@@ -1,0 +1,67 @@
+# 三角色模型参数化示例配置（TOML）
+# 优先级：CLI 参数 > 本配置文件 > 环境变量（EVAL_<ROLE>_*）> 默认值
+# 请勿在此文件中填写真实密钥，密钥仅通过环境变量名称（api_key_env）或只读凭证文件引用。
+
+# ---------------------------------------------------------------------------
+# 示例 1：全本机 Ollama（默认离线开发）
+# ---------------------------------------------------------------------------
+[extractor]
+provider = "ollama"
+model = "qwen3:4b"
+constrain_ids = false
+temperature = 0.0
+
+[reader]
+provider = "ollama"
+model = "qwen3:4b"
+temperature = 0.0
+
+[judge]
+provider = "ollama"
+model = "qwen3:4b"
+temperature = 0.0
+
+# ---------------------------------------------------------------------------
+# 示例 2：OpenAI 兼容接口（OpenAI / DeepSeek / vLLM / 网关）
+# 使用时取消注释并按需替换模型与价格（USD / 1M tokens）：
+# ---------------------------------------------------------------------------
+# [extractor]
+# provider = "openai-compat"
+# base_url = "https://api.openai.com/v1"
+# model = "gpt-4o-mini"
+# model_heavy = "gpt-4o"
+# api_key_env = "EVAL_EXTRACTOR_API_KEY"
+# temperature = 0.0
+# input_price_per_1m = 0.15
+# output_price_per_1m = 0.60
+#
+# [reader]
+# provider = "openai-compat"
+# base_url = "https://api.openai.com/v1"
+# model = "gpt-4o-mini"
+# api_key_env = "EVAL_READER_API_KEY"
+# temperature = 0.0
+# input_price_per_1m = 0.15
+# output_price_per_1m = 0.60
+#
+# [judge]
+# provider = "openai-compat"
+# base_url = "https://api.openai.com/v1"
+# model = "gpt-4o"
+# api_key_env = "EVAL_JUDGE_API_KEY"
+# temperature = 0.0
+# input_price_per_1m = 2.50
+# output_price_per_1m = 10.00
+
+# ---------------------------------------------------------------------------
+# 示例 3：腾讯云标准 TokenHub
+# ---------------------------------------------------------------------------
+# [extractor]
+# provider = "tencent-tokenhub"
+# model = "hy4-flash"
+# api_key_env = "TOKENHUB_API_KEY"
+#
+# [judge]
+# provider = "tencent-tokenhub"
+# model = "hy4-flash"
+# api_key_env = "TOKENHUB_API_KEY"

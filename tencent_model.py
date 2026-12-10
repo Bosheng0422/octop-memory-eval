@@ -78,6 +78,7 @@ class TencentTokenHubClient:
         self.model = model
         self.json_schema = json_schema
         self.calls = 0
+        self.last_usage = None
 
     def _request(self, path, payload=None):
         # HTTPSConnection never follows redirects. A POST timeout may occur
@@ -175,7 +176,23 @@ class TencentTokenHubClient:
             raise ValueError("Unknown LLMClient response_format")
 
         self.calls += 1
+        self.last_usage = None
         result = self._request("/v1/chat/completions", payload)
+        usage = result.get("usage")
+        if isinstance(usage, dict):
+            prompt_tokens = usage.get("prompt_tokens")
+            completion_tokens = usage.get("completion_tokens")
+            total_tokens = usage.get("total_tokens")
+            if isinstance(prompt_tokens, int) and isinstance(completion_tokens, int):
+                self.last_usage = {
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": (
+                        total_tokens
+                        if isinstance(total_tokens, int)
+                        else prompt_tokens + completion_tokens
+                    ),
+                }
         try:
             choice = result["choices"][0]
             reason = choice["finish_reason"]

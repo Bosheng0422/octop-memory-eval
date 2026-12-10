@@ -6,7 +6,7 @@ from collections import Counter
 from datasets.catalog import PROFILES
 from datasets.prepare import dump as write_json
 from metrics.coverage import aggregate, binary
-from providers.clients import client
+from providers.clients import build_client, client
 
 from .judge import SUPPORT_SCHEMA, Judge, support
 
@@ -143,7 +143,15 @@ def assess(rows, judge, support_client=None, mode="turn"):
         )
 
 
-def score(out, judge_model, provider="ollama", *, offline=False):
+def score(
+    out,
+    judge_model,
+    provider="ollama",
+    *,
+    offline=False,
+    judge_spec=None,
+    judge_client=None,
+):
     info = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     profile = PROFILES[info["dataset"]]
     mode = profile.mode
@@ -152,12 +160,27 @@ def score(out, judge_model, provider="ollama", *, offline=False):
         raise ValueError(f"{mode} requires semantic judging")
     if mode == "task":
         raise ValueError(profile.note)
-    judge = Judge(judge_model, out / "judge.jsonl", provider) if semantic else None
-    support_client = (
-        None
-        if offline or mode == "trace"
-        else client("judge", provider, judge_model, schema=SUPPORT_SCHEMA)
+    if judge_spec is not None:
+        judge_model = judge_spec.model
+        provider = judge_spec.provider
+    judge = (
+        Judge(
+            judge_model,
+            out / "judge.jsonl",
+            provider,
+            judge_spec=judge_spec,
+        )
+        if semantic
+        else None
     )
+    if offline or mode == "trace":
+        support_client = None
+    elif judge_client is not None:
+        support_client = judge_client
+    elif judge_spec is not None:
+        support_client = build_client(judge_spec, schema=SUPPORT_SCHEMA)
+    else:
+        support_client = client("judge", provider, judge_model, schema=SUPPORT_SCHEMA)
     with (
         (out / "replay.jsonl").open(encoding="utf-8") as stream,
         (out / "scores.tmp").open("w", encoding="utf-8") as detail,
@@ -175,6 +198,16 @@ def score(out, judge_model, provider="ollama", *, offline=False):
 
         summary = aggregate(scored())
     (out / "scores.tmp").replace(out / "scores.jsonl")
+    judge_usage = (
+        support_client.usage_summary()
+        if support_client and hasattr(support_client, "usage_summary")
+        else None
+    )
+    fact_judge_usage = (
+        judge.client.usage_summary()
+        if judge and hasattr(judge.client, "usage_summary")
+        else None
+    )
     summary.update(
         run=info,
         unit={
@@ -188,6 +221,9 @@ def score(out, judge_model, provider="ollama", *, offline=False):
         judge_provider=provider if support_client else None,
         endpoint_id=getattr(support_client, "endpoint_id", None),
         judge=judge_model if support_client else None,
+        judge_spec=judge_spec.to_manifest() if judge_spec and support_client else None,
+        judge_usage=judge_usage,
+        fact_judge_usage=fact_judge_usage,
     )
     write_json(out / "summary.json", summary)
     return summary

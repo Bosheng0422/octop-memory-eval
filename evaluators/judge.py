@@ -4,7 +4,7 @@ import hashlib
 import json
 
 from grading import HALUMEM_REVISION, grade_memory_point
-from providers.clients import client
+from providers.clients import build_client, client
 
 SCHEMA = {
     "type": "object",
@@ -34,8 +34,16 @@ def batches(lines, limit=7000):
 
 
 class Judge:
-    def __init__(self, model, cache, provider="ollama"):
-        self.client = client("judge", provider, model, schema=SCHEMA)
+    def __init__(
+        self, model, cache, provider="ollama", *, judge_spec=None, judge_client=None
+    ):
+        if judge_client is not None:
+            self.client = judge_client
+        elif judge_spec is not None:
+            self.client = build_client(judge_spec, schema=SCHEMA)
+            provider = judge_spec.provider
+        else:
+            self.client = client("judge", provider, model, schema=SCHEMA)
         self.provider = (provider, getattr(self.client, "endpoint_id", None))
         self.cache = cache
         self.saved = {}
