@@ -1,0 +1,84 @@
+<!doctype html>
+<!-- 面板页面骨架，定义会话时间线、进度和会话详情的挂载点。 -->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#222127" />
+    <title>记忆评测 · Octop Memory</title>
+    <link rel="icon" href="/octop-mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header class="mast">
+      <div class="mast-inner">
+        <div class="brand">
+          <img src="/octop-mark.svg" width="34" height="27" alt="" /><span
+            >Octop <b>Memory</b></span
+          >
+        </div>
+        <span class="mast-divider"></span
+        ><span class="mast-title">评测工作台</span>
+        <span class="local">本地面板</span>
+      </div>
+    </header>
+    <main>
+      <section class="overview" aria-labelledby="heading">
+        <div class="heading-group">
+          <div class="breadcrumb" id="dataset">HaluMem</div>
+          <h1 id="heading">记忆评测</h1>
+          <p id="description">正在读取运行记录…</p>
+        </div>
+        <div class="run-tools">
+          <span id="run-status"></span
+          ><button id="refresh" class="outline" type="button">刷新</button>
+        </div>
+      </section>
+      <div id="network" class="notice" role="status" hidden></div>
+      <section id="metrics" class="metrics" aria-label="运行指标"></section>
+      <div class="workspace">
+        <aside class="sidebar" aria-label="会话导航">
+          <div class="list-heading">
+            <h2>会话时间线</h2>
+            <div class="timeline-qty">
+              <span id="session-count" class="counter">0</span
+              ><button
+                id="timeline-toggle"
+                class="outline"
+                type="button"
+                aria-controls="timeline-content"
+                aria-expanded="false"
+              >
+                展开
+              </button>
+            </div>
+          </div>
+          <div id="timeline-content">
+            <label id="user-field" class="user-field" hidden
+              ><span>用户</span
+              ><select id="user-select" aria-label="选择用户"></select
+            ></label>
+            <label class="filter"
+              ><span aria-hidden="true">⌕</span
+              ><input
+                type="search"
+                id="filter"
+                placeholder="筛选序号或日期"
+                aria-label="筛选会话序号或日期"
+            /></label>
+            <nav id="session-list" aria-label="按时间排序的会话"></nav>
+          </div>
+        </aside>
+        <section
+          id="session"
+          class="detail"
+          aria-label="会话详情"
+          aria-busy="true"
+        >
+          <div class="empty">正在读取会话…</div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

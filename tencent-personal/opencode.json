@@ -1,0 +1,30 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "enabled_providers": ["tencent"],
+  "provider": {
+    "tencent": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Tencent Token Plan",
+      "options": {
+        "baseURL": "https://tokenhub.tencentmaas.com/plan/v3",
+        "apiKey": "{env:TENCENT_TOKEN_PLAN_API_KEY}"
+      },
+      "models": {
+        "hy4-flash": { "name": "Hy4 flash" }
+      }
+    }
+  },
+  "model": "tencent/hy4-flash",
+  "small_model": "tencent/hy4-flash",
+  "default_agent": "halumem",
+  "agent": {
+    "halumem": {
+      "description": "Process only the supplied HaluMem evaluation prompt",
+      "mode": "primary",
+      "temperature": 0,
+      "prompt": "Follow the supplied prompt using only the text in this chat. Return the requested output in the requested format.",
+      "permission": { "*": "deny" }
+    }
+  },
+  "share": "disabled"
+}
