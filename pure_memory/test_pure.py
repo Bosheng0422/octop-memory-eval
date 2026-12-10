@@ -8,10 +8,11 @@ from unittest.mock import Mock
 
 from test_run_medium import scripted_extraction, session
 
-from .data import locomo
-from .judge import support
-from .replay import replay
-from .scoring import aggregate, assess, summarize, visible
+from datasets.dialogue import locomo
+from evaluators.judge import support
+from evaluators.scoring import assess, visible
+from metrics.coverage import aggregate, summarize
+from runner.replay import replay
 
 
 def checkpoint(atoms, snippets, rendered):

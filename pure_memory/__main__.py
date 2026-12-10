@@ -1,4 +1,4 @@
-"""Prepare benchmark inputs, replay the memory component and grade saved traces."""
+"""Prepare benchmark inputs, replay memory systems and grade saved traces."""
 
 import argparse
 import json
@@ -8,10 +8,12 @@ from datasets.catalog import PROFILES
 from datasets.check import check
 from datasets.prepare import prepare
 from evaluators.scoring import score
-from providers.clients import client
+from providers.clients import build_client
+from providers.config import PROVIDERS, load_model_config, resolve_model_spec
 from runner.replay import recall, replay
 from runner.report import compare, inventory
 from runner.snapshot import recall_again
+from systems.registry import create_system, list_systems
 
 
 def positive(value):
@@ -19,6 +21,32 @@ def positive(value):
     if n < 1:
         raise argparse.ArgumentTypeError("expected a positive integer")
     return n
+
+
+def _role_overrides(args, role):
+    data = {
+        "model": getattr(args, role, None),
+        "provider": getattr(args, f"{role}_provider", None),
+        "base_url": getattr(args, f"{role}_base_url", None),
+        "api_key_env": getattr(args, f"{role}_api_key_env", None),
+        "credential_file": getattr(args, f"{role}_credential_file", None),
+    }
+    if role == "extractor":
+        data["model_heavy"] = getattr(args, "extractor_heavy", None)
+        if getattr(args, "constrain_ids", False):
+            data["constrain_ids"] = True
+    return {k: v for k, v in data.items() if v is not None}
+
+
+def _add_role_args(parser, role, *, with_extractor_opts=False):
+    parser.add_argument(f"--{role}", default=None)
+    parser.add_argument(f"--{role}-provider", choices=list(PROVIDERS), default=None)
+    parser.add_argument(f"--{role}-base-url", default=None)
+    parser.add_argument(f"--{role}-api-key-env", default=None)
+    parser.add_argument(f"--{role}-credential-file", default=None)
+    if with_extractor_opts:
+        parser.add_argument("--extractor-heavy", default=None)
+        parser.add_argument("--constrain-ids", action="store_true")
 
 
 def main():
@@ -54,11 +82,11 @@ def main():
         required=True,
         help="Prepared dataset directory or original HaluMem/LoCoMo file",
     )
-    run.add_argument("--extractor", default="qwen3:4b")
-    run.add_argument(
-        "--extractor-provider", choices=["ollama", "openai-compat"], default="ollama"
-    )
-    run.add_argument("--constrain-ids", action="store_true")
+    run.add_argument("--system", choices=list(list_systems()), default="octop")
+    run.add_argument("--recall-mode", choices=["recall", "search"], default="recall")
+    run.add_argument("--max-context-chars", type=positive, default=None)
+    _add_role_args(run, "extractor", with_extractor_opts=True)
+    _add_role_args(run, "reader")
     run.add_argument("--users", type=positive)
     run.add_argument(
         "--sessions",
@@ -79,10 +107,13 @@ def main():
         sub.add_argument("--k", type=positive, default=5)
     rescore = commands.add_parser("score", help="Grade an existing replay")
     for sub in (run, rescore):
-        sub.add_argument("--judge", default="qwen3:4b")
         sub.add_argument(
-            "--judge-provider", choices=["ollama", "openai-compat"], default="ollama"
+            "--model-config",
+            type=Path,
+            default=None,
+            help="TOML or JSON file defining [extractor], [reader], and [judge]",
         )
+        _add_role_args(sub, "judge")
         sub.add_argument(
             "--offline-score",
             action="store_true",
@@ -119,6 +150,13 @@ def main():
         return compare(args.runs, args.out)
     if args.command == "recall":
         return recall_again(args.source, args.out, args.k, recall)
+
+    file_config = load_model_config(args.model_config) if args.model_config else None
+    judge_spec = resolve_model_spec(
+        "judge",
+        overrides=_role_overrides(args, "judge"),
+        file_config=file_config,
+    )
     if args.command == "run":
         profile = PROFILES[args.dataset]
         if profile.mode == "task":
@@ -131,29 +169,53 @@ def main():
             parser.error(
                 "This dataset requires semantic judging. Choose --replay-only to postpone scoring."
             )
-        llm = client(
+        extractor_spec = resolve_model_spec(
             "extractor",
-            args.extractor_provider,
-            args.extractor,
-            constrain=args.constrain_ids,
+            overrides=_role_overrides(args, "extractor"),
+            file_config=file_config,
+        )
+        reader_spec = resolve_model_spec(
+            "reader",
+            overrides=_role_overrides(args, "reader"),
+            file_config=file_config,
+        )
+        extractor_client = (
+            build_client(extractor_spec) if args.system == "octop" else None
+        )
+        system = create_system(
+            args.system,
+            extractor=extractor_client,
+            recall_mode=args.recall_mode,
+            max_chars=args.max_context_chars,
         )
         prepared = args.data.is_dir()
         replay(
             args.dataset,
             args.data,
             args.out,
-            llm,
+            system,
             limit_users=args.users if prepared else args.users or 1,
             limit_sessions=args.sessions if prepared else args.sessions or 1,
             k=args.k,
             checkpoints=args.checkpoints,
+            models={
+                "extractor": extractor_spec if args.system == "octop" else None,
+                "reader": reader_spec,
+                "judge": None
+                if (args.replay_only or args.offline_score)
+                else judge_spec,
+            },
         )
         if args.replay_only:
             return
     print(
         json.dumps(
             score(
-                args.out, args.judge, args.judge_provider, offline=args.offline_score
+                args.out,
+                judge_spec.model,
+                judge_spec.provider,
+                offline=args.offline_score,
+                judge_spec=judge_spec,
             ),
             ensure_ascii=False,
             indent=2,

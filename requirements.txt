@@ -1,1 +1,1 @@
-octop-memory==1.0.5
+octop-memory>=1.0.7

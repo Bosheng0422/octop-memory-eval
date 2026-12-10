@@ -64,7 +64,16 @@ check 扫描所选子集的全部结构和引用。prepare 默认每个来源或
 
 ## 模型与兼容入口
 
-[模型工厂](../providers/clients.py) 默认使用 Ollama。--constrain-ids 仅适用本机 Ollama，限制候选结构与本批引用范围。可分别设置 --extractor-provider、--judge-provider 为 openai-compat，再用 --extractor、--judge 指定模型。分别读取 EVAL_EXTRACTOR_BASE_URL、EVAL_EXTRACTOR_API_KEY 和 EVAL_JUDGE_BASE_URL、EVAL_JUDGE_API_KEY。BASE_URL 传 API 根路径，例如以 /v1 结尾，SDK 自动拼接 /chat/completions。远程请求使用 HTTPS。显式选用远程服务会将相关历史或判分材料提交给相应服务。密钥只通过环境变量提供。
+[模型工厂](../providers/clients.py) 支持按角色（`extractor` / `reader` / `judge`）分别参数化配置，默认使用本机 Ollama（`qwen3:4b`）。优先级为 **CLI 参数 > `--model-config` 配置文件（TOML/JSON，示例见 [configs/models.example.toml](../configs/models.example.toml)） > 环境变量（`EVAL_<ROLE>_*`） > 默认值**。
+
+支持四类 provider：`ollama`、`openai-compat`、`tencent-tokenhub`、`noop`。常用环境变量：`EVAL_<ROLE>_PROVIDER`、`EVAL_<ROLE>_MODEL`、`EVAL_<ROLE>_MODEL_HEAVY`、`EVAL_<ROLE>_BASE_URL`、`EVAL_<ROLE>_API_KEY`（或自定义 `EVAL_<ROLE>_API_KEY_ENV`、`EVAL_<ROLE>_CREDENTIAL_FILE`）、`EVAL_<ROLE>_INPUT_PRICE_PER_1M` / `OUTPUT_PRICE_PER_1M`。`--constrain-ids` 仅适用本机 Ollama。`BASE_URL` 传 API 根路径（如以 `/v1` 结尾），远程服务必须使用 HTTPS，密钥只通过环境变量或只读凭证文件提供，不会写入报告或 `manifest.json`。
+
+被测系统可通过 `--system` 在 `octop`（默认，支持 `--recall-mode recall|search`）、`no-memory`（下限基线）与 `full-context`（上限/裁判校准基线，可选 `--max-context-chars`）之间切换。示例：
+
+```sh
+.venv/bin/python -m pure_memory run locomo --data runs/prepared/locomo --users 1 --system no-memory --offline-score --out runs/locomo-nomem
+.venv/bin/python -m pure_memory run locomo --data runs/prepared/locomo --users 1 --model-config configs/models.example.toml --extractor-provider openai-compat --extractor gpt-4o-mini --judge-provider tencent-tokenhub --judge hy4-flash --out runs/locomo-custom
+```
 
 原始文件的 HaluMem 和 LoCoMo 入口保留，默认首个用户首场。--sessions 仅用于这两种原始文件。准备后的数据使用各自的评测边界。
 

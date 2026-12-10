@@ -17,6 +17,8 @@ from urllib.request import getproxies_environment, proxy_bypass_environment
 
 from octop_memory.ports.llm import LLMClientError
 
+from providers.metering import normalize_usage
+
 _HOST = "tokenhub.tencentmaas.com"
 TOKENHUB_BASE_URL = f"https://{_HOST}/v1"
 DEFAULT_TENCENT_MODEL = "hy4-flash"
@@ -78,6 +80,7 @@ class TencentTokenHubClient:
         self.model = model
         self.json_schema = json_schema
         self.calls = 0
+        self.last_usage = None
 
     def _request(self, path, payload=None):
         # HTTPSConnection never follows redirects. A POST timeout may occur
@@ -175,7 +178,9 @@ class TencentTokenHubClient:
             raise ValueError("Unknown LLMClient response_format")
 
         self.calls += 1
+        self.last_usage = None
         result = self._request("/v1/chat/completions", payload)
+        self.last_usage = normalize_usage(result.get("usage"))
         try:
             choice = result["choices"][0]
             reason = choice["finish_reason"]
