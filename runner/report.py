@@ -5,18 +5,19 @@ from html import escape
 from pathlib import Path
 
 
-def page(title, headers, rows, path):
+def page(title, headers, rows, path, *, note=""):
     def cells(row, tag):
         return (
             "<tr>" + "".join(f"<{tag}>{escape(str(v))}</{tag}>" for v in row) + "</tr>"
         )
 
     html = """<!doctype html><html lang=zh><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<style>body{font:15px/1.6 system-ui;color:#192f40;margin:4vw}h1{font-size:25px}td,th{padding:.7em;text-align:left;border-bottom:1px solid #d0dada}th{background:#edf5f4}td:first-child{white-space:nowrap;font-weight:600;color:#046158}table{border-collapse:collapse;width:100%}tr:hover{background:#f4f8f8}</style>"""
-    html += f"<title>{escape(title)}</title><h1>{escape(title)}</h1><table>" + cells(
-        headers, "th"
-    )
-    html += "".join(cells(row, "td") for row in rows) + "</table></html>"
+<style>body{font:15px/1.6 system-ui;color:#192f40;margin:4vw}h1{font-size:25px}td,th{padding:.7em;text-align:left;border-bottom:1px solid #d0dada}th{background:#edf5f4}td:first-child{white-space:nowrap;font-weight:600;color:#046158}table{border-collapse:collapse;width:100%}tr:hover{background:#f4f8f8}section{overflow-x:auto}th{white-space:nowrap}td{font-variant-numeric:tabular-nums}p{max-width:72ch;color:#43596b}</style>"""
+    html += f"<title>{escape(title)}</title><h1>{escape(title)}</h1>"
+    if note:
+        html += f"<p>{escape(note)}</p>"
+    html += '<section tabindex="0"><table>' + cells(headers, "th")
+    html += "".join(cells(row, "td") for row in rows) + "</table></section></html>"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as target:
         target.write(html)
@@ -32,7 +33,7 @@ def inventory(index, path):
         "trace": "仅召回记录",
     }
     rows = []
-    for _, item in index.items():
+    for item in index.values():
         counts = item["counts"]
         rows.append(
             [

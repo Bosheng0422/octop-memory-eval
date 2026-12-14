@@ -1,4 +1,6 @@
-# octop-memory-evals
+# octop-memory-eval
+
+**快速回归**　已准备好数据时，运行 `python -m pure_memory benchmark --out runs/current`，打开 `runs/current/index.html` 查看四套原话检索结果。新运行请换目录。参阅 [版本对照、外部系统比较和模型回放](pure_memory/README.md#检索对比)。只想试项目切换时，运行 `python -m evals.recall.workflow --interactive`，输入 `/demo`，无需数据集和模型。
 
 **多数据集纯记忆评测** 见 [pure_memory 使用说明](pure_memory/README.md)。运行 `.venv/bin/python -m pure_memory list` 查看 17 套数据的范围、时间边界和运行条件。下文保留原有 HaluMem 专项流程。
 
