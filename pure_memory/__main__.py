@@ -10,6 +10,7 @@ from datasets.prepare import prepare
 from evaluators.scoring import score
 from providers.clients import build_client
 from providers.config import PROVIDERS, load_model_config, resolve_model_spec
+from runner.benchmark import add_command as add_benchmark, benchmark
 from runner.replay import recall, replay
 from runner.report import compare, inventory
 from runner.snapshot import recall_again
@@ -52,6 +53,7 @@ def _add_role_args(parser, role, *, with_extractor_opts=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    add_benchmark(commands)
     commands.add_parser(
         "list", help="List dataset scopes, evidence types and prerequisites"
     )
@@ -124,6 +126,8 @@ def main():
     for sub in (check_cmd, prep, run, again, rescore, report):
         sub.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.command == "benchmark":
+        return benchmark(args)
     if args.command == "list":
         for name, profile in PROFILES.items():
             print(

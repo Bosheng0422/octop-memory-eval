@@ -1,6 +1,71 @@
 # Octop Memory 组件评测
 
-在评测仓库根目录执行。准备、回放、判分和报告彼此独立。数据目录不入 Git。模型只参与提炼或语义裁判，没有生成用户答案，也没有执行外部任务。结果用于 Octop 组件诊断，不等同于上游榜单分数。
+在评测仓库根目录执行。准备、回放、判分和报告彼此独立。数据目录不入 Git。原有组件评测只在提炼或语义裁判时使用模型。可选的本地回答回放单独运行。结果用于 Octop 组件诊断，不等同于上游榜单分数。
+
+## 检索对比
+
+Python 3.12 环境中运行 `python -m pip install -r requirements.txt`。下面的命令在独立评测仓库根目录执行。评测开发版本时，将对应检出的 `src` 加到 `PYTHONPATH`，同时安装该版本需要的依赖。已发布包可跑原话检索，项目切换、说话人和超时回放的完整行为需要 [Memory #123](https://github.com/TencentCloud/octop-memory/pull/123)。模型工具验证可配合 [Harness #385](https://github.com/TencentCloud/octop-harness/pull/385)。
+
+| 想验证什么 | 入口 |
+|---|---|
+| 原话查证、版本增退、其他系统返回的证据 | `python -m pure_memory benchmark`，不调用模型 |
+| 提炼、自动召回、离线或语义判分 | `python -m pure_memory run`、`score`、`report`，系统由 `systems.registry` 管理 |
+| 项目切换、追问和原话回读 | `python -m evals.recall.workflow --interactive`，使用临时库 |
+| 本地回答和工具调用 | 下方模型回放，仅使用已安装的本地模型 |
+
+### 比较两个 Memory 版本
+
+先按下方「重新准备」生成数据，或用 `--prepared` 指定包含各数据集目录的路径。默认读取 `runs/prepared/{locomo,longmemeval-s,beam,timlmembench}/cases.jsonl`。可加 `--datasets locomo beam` 选择子集。新输出目录必须不存在。
+
+```sh
+PYTHONPATH=/path/to/base/src python -m pure_memory benchmark --out runs/base
+PYTHONPATH=/path/to/candidate/src python -m pure_memory benchmark --baseline runs/base --out runs/candidate
+```
+
+打开 `runs/candidate/index.html`。每组单独列出首条命中、前五命中、证据齐全、无答案仍返回及检索 P95。机器可读汇总在 `index.json`。每套的 JSON 包含输入 SHA-256、实际导入的 Memory 源码哈希、分项结果和逐题变化。也可把旧版 `evals.recall.evidence` 结果按 `<dataset>.json` 命名放在基线目录。运行时顺序写入各套文件，全部完成才生成汇总。汇总不会导出对话正文。
+
+- 每份历史独立建临时 SQLite 库，逐场注入已可见的原话，调用 `MemoryService.search`。LongMemEval-S 按会话去重，其余三套按对话轮次。只有具备标注证据的题进入命中分母，拒答题和没有标注的题单列。数据哈希、题目集合、模式和 K 必须相同。
+- 仅做等价性验证时，在第二条命令加 `--require-identical`。使用新目录，逐题校验整个有序返回的指纹，包括无答案题。变化会写入 `changed_responses` 并返回非零。计时不参与指纹。并发超时、时效性等可能改变结果，比较时请保持相同环境和串行负载。
+- 单套命令仍可用，例如 `python -m evals.recall.evidence locomo --prepared runs/prepared --out runs/one.json`。数据集的分数不能直接相加。检索命中也不代表最终答案正确。
+
+### 对比其他系统
+
+已实现的完整回放系统有 `octop`、`no-memory`、`full-context`。用 `pure_memory run --system` 固定同一数据、截断、模型与 K 分别运行，再用 `pure_memory report` 汇总。全上下文对照没有 Top-5 排名，单独解读。
+
+对尚未接入注册表的系统，可离线导入其排序结果，统一按相同标注重新计分。每套准备一个 `<dataset>.json`，从基线文件复制 `spec`，`rows` 只给出 `用户ID/题目ID` 和最多五个有序原话轮次 ID。以下为结构示例。
+
+```json
+{
+  "system": "example-system-v1",
+  "spec": {"dataset": "locomo", "sha256": "replace-with-input-digest", "k": 5, "mode": "raw-turns-v1"},
+  "rows": {"u1/q1": ["turn-3", "turn-1"], "u1/q2": []}
+}
+```
+
+```sh
+python -m pure_memory benchmark --datasets locomo --baseline runs/base --predictions runs/external --out runs/paired
+```
+
+同一题不得重复轮次，不得缺题或多题，未命中要显式传空列表。即使是按会话计分的 LongMemEval-S，也要提供原始轮次 ID，评测器会按当时可见历史映射到会话。导入结果没有本地响应指纹和延迟，不支持严格等价检查。导入器可核实引用及输入一致性，无法证明外部系统生成结果时未读取未来数据。需要单独记录对方配置与执行过程。未接入的服务不会被自动调用。
+
+### 模型回放和合成回归
+
+下面的模型命令使用回环地址上的 Ollama，默认 `qwen3:4b`，可加 `--model`、`--port`。运行项目和工具回放时需安装兼容的 Octop Harness 及其 LangChain 依赖。原话短答案回放不依赖 Harness。所有文件使用新路径，只有显式 `--resume` 可继续匹配的旧运行。
+
+```sh
+python -m evals.recall.answers --out runs/answers.json
+python -m evals.recall.answers --without-memory --out runs/control.json
+python -m evals.recall.tool_answers --out runs/tools.jsonl
+python -m evals.recall.long_answers --prepared runs/prepared --count 500 --out runs/long.jsonl
+```
+
+- `answers` 可加 `--transfer` 换一组提问。工具回放对比固定一次搜索和结构化动作选择，最多两次只读搜索。四个用例截断首次原话查证。分别比较实际查询、错答、拒答与重试。这里没有使用模型厂商的原生工具选择。
+- `long_answers` 按题号哈希抽样，每类默认十题并保留全部拒答题。中断后用相同模型、源码、脚本和输入加 `--resume`。旧脚本哈希变化会拒绝续跑。严格短答案匹配会低估同义回答。
+- 交互试用支持 `/demo`、`/history`、`/open 1`、`/new` 和 `/exit`。加 `--harness` 查看宿主实际的召回结果。
+- `python -m evals.recall.run` 对比合成语料的 P@5 与 MRR，P@5 的分母是实际返回的前五项数。`python -m evals.recall.entity_cases` 可传 `--extra-per-project 0 32 384 --timing-runs 8` 及专用测试库 `--dsn`。`embedding` 需要服务端和向量依赖以及 `OCTOP_EMBEDDING_CONFIG`，会访问配置的嵌入服务。`native_indexes` 需要 sqlite-vec，可选 pgvector。数据库探测仅使用专用 `TEST_POSTGRES_DSN`。
+- 在开发环境安装 `pytest`、`ruff` 后运行 `python -m unittest discover -v` 和 `python -m pytest evals/tests -q -rs`。缺少配套开发特性或 Harness 时，相关集成用例会标明跳过。对比运行时勿提交语料、数据库、个人配置或输出文件。
+
+召回脚本和对应测试来自 [TencentCloud/octop-memory](https://github.com/TencentCloud/octop-memory/tree/2c21b8e88c36115d50dfad9440058381ff3ad156)，沿用其 [MIT 许可](../evals/LICENSE)。
 
 ## 本机已有材料
 
