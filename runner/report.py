@@ -33,7 +33,7 @@ def inventory(index, path):
         "trace": "仅召回记录",
     }
     rows = []
-    for _, item in index.items():
+    for item in index.values():
         counts = item["counts"]
         rows.append(
             [

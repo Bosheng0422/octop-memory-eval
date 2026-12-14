@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=8,<10
+# Pin the lint and formatting contract shared by CI and local checkouts.
+ruff==0.15.14

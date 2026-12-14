@@ -63,7 +63,7 @@ python -m evals.recall.long_answers --prepared runs/prepared --count 500 --out r
 - `long_answers` 按题号哈希抽样，每类默认十题并保留全部拒答题。中断后用相同模型、源码、脚本和输入加 `--resume`。旧脚本哈希变化会拒绝续跑。严格短答案匹配会低估同义回答。
 - 交互试用支持 `/demo`、`/history`、`/open 1`、`/new` 和 `/exit`。加 `--harness` 查看宿主实际的召回结果。
 - `python -m evals.recall.run` 对比合成语料的 P@5 与 MRR，P@5 的分母是实际返回的前五项数。`python -m evals.recall.entity_cases` 可传 `--extra-per-project 0 32 384 --timing-runs 8` 及专用测试库 `--dsn`。`embedding` 需要服务端和向量依赖以及 `OCTOP_EMBEDDING_CONFIG`，会访问配置的嵌入服务。`native_indexes` 需要 sqlite-vec，可选 pgvector。数据库探测仅使用专用 `TEST_POSTGRES_DSN`。
-- 在开发环境安装 `pytest`、`ruff` 后运行 `python -m unittest discover -v` 和 `python -m pytest evals/tests -q -rs`。缺少配套开发特性或 Harness 时，相关集成用例会标明跳过。对比运行时勿提交语料、数据库、个人配置或输出文件。
+- 开发与 CI 均使用 `python -m pip install -r requirements-dev.txt`，执行 `ruff check .`、`ruff format --check .`、`python -m unittest discover -v` 和 `python -m pytest evals/tests -q -rs`。缺少配套开发特性或 Harness 时，相关集成用例会标明跳过。对比运行时勿提交语料、数据库、个人配置或输出文件。
 
 召回脚本和对应测试来自 [TencentCloud/octop-memory](https://github.com/TencentCloud/octop-memory/tree/2c21b8e88c36115d50dfad9440058381ff3ad156)，沿用其 [MIT 许可](../evals/LICENSE)。
 

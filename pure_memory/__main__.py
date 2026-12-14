@@ -10,7 +10,8 @@ from datasets.prepare import prepare
 from evaluators.scoring import score
 from providers.clients import build_client
 from providers.config import PROVIDERS, load_model_config, resolve_model_spec
-from runner.benchmark import add_command as add_benchmark, benchmark
+from runner.benchmark import add_command as add_benchmark
+from runner.benchmark import benchmark
 from runner.replay import recall, replay
 from runner.report import compare, inventory
 from runner.snapshot import recall_again

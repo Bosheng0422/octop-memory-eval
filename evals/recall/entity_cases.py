@@ -186,24 +186,24 @@ def evaluate(memory, extra, timing_runs=0):
             and referenced_projects.get(aid) != project
         ]
         rows.append(
-            dict(
-                group=group,
-                question=question,
-                gold=gold,
-                project=project,
-                hits=hits,
-                off_project=off_project,
-            )
+            {
+                "group": group,
+                "question": question,
+                "gold": gold,
+                "project": project,
+                "hits": hits,
+                "off_project": off_project,
+            }
         )
-    report = dict(
-        atoms=len(owners),
-        project_questions=sum(r["project"] is not None for r in rows),
-        questions_with_off_project_hits=sum(bool(r["off_project"]) for r in rows),
-        top5=sum(r["gold"] is not None and r["gold"] in r["hits"][:5] for r in rows),
-        top1=sum(r["hits"][:1] == [r["gold"]] for r in rows),
-        false_injections=sum(not r["gold"] and bool(r["hits"]) for r in rows),
-        questions=rows,
-    )
+    report = {
+        "atoms": len(owners),
+        "project_questions": sum(r["project"] is not None for r in rows),
+        "questions_with_off_project_hits": sum(bool(r["off_project"]) for r in rows),
+        "top5": sum(r["gold"] is not None and r["gold"] in r["hits"][:5] for r in rows),
+        "top1": sum(r["hits"][:1] == [r["gold"]] for r in rows),
+        "false_injections": sum(not r["gold"] and bool(r["hits"]) for r in rows),
+        "questions": rows,
+    }
     if timing_runs:
         report["latency"] = timed_replay(memory, timing_runs)
     return report
