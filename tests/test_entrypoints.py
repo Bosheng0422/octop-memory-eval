@@ -6,7 +6,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from memory_evals import cli
 from memory_evals.core.dialogue import normalize_session
 from memory_evals.core.paths import ROOT
 from memory_evals.halumem.store import DEFAULT_DATA
@@ -23,6 +25,17 @@ class EntryPointsTest(unittest.TestCase):
             capture_output=True,
             text=True,
         ).stdout
+
+    def test_source_commands_default_to_local_dataset_root(self):
+        for command in ("check", "prepare"):
+            with (
+                self.subTest(command=command),
+                patch.object(sys, "argv", ["memory-evals", command, "--out", "out"]),
+                patch.object(cli, command) as action,
+                patch.object(cli, "inventory"),
+            ):
+                cli.main()
+                self.assertEqual(action.call_args.args[0], ROOT / "datasets/raw")
 
     def test_offline_pipeline_and_legacy_cli_without_octop(self):
         listing = self.cli("memory_evals", "list")

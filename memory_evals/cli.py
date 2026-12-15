@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+from memory_evals.core.paths import ROOT
 from memory_evals.datasets.catalog import PROFILES
 from memory_evals.datasets.check import check
 from memory_evals.datasets.prepare import prepare
@@ -61,13 +62,18 @@ def main():
     check_cmd = commands.add_parser(
         "check", help="Scan selected source splits without calling models"
     )
-    check_cmd.add_argument("--root", type=Path, required=True)
     prep = commands.add_parser(
         "prepare",
         help="Validate and export isolated benchmark units without calling models",
     )
     prep.add_argument("dataset", nargs="?", choices=["all", *PROFILES], default="all")
-    prep.add_argument("--root", type=Path, required=True)
+    for sub in (check_cmd, prep):
+        sub.add_argument(
+            "--root",
+            type=Path,
+            default=ROOT / "datasets/raw",
+            help="Raw benchmark directory (default: %(default)s)",
+        )
     count = prep.add_mutually_exclusive_group()
     count.add_argument("--limit", type=positive, default=1)
     count.add_argument(

@@ -24,6 +24,10 @@ namespaces = false
 dependencies = {file = ["requirements.txt"]}
 optional-dependencies.data = {file = ["requirements-data.txt"]}
 
+[tool.pytest.ini_options]
+# Upstream benchmark checkouts in datasets/raw/ have their own test suites.
+testpaths = ["tests"]
+
 [tool.ruff]
 target-version = "py312"
 

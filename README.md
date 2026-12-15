@@ -21,12 +21,24 @@ python3 -m venv .venv
 
 读取 Parquet 时另装 `requirements-data.txt`。也可以通过 `pip install -e .` 安装 `memory-evals` 命令。旧入口 `python -m pure_memory` 和根目录的 HaluMem 脚本继续可用。
 
+### 本地数据目录
+
+17 套评测集统一放在仓库根目录的 `datasets/`，该目录由 Git 忽略。新克隆的仓库需要另行准备数据。
+
+| 目录 | 内容 |
+| --- | --- |
+| `datasets/raw/` | 原始数据。上游仓库位于 `user/` 和 `experience/`，另行下载的语料位于 `data/`，版本记录见 `manifest.json`。 |
+| `datasets/prepared/` | 标准化数据。打开 `index.html` 查看清单，按数据集读取 `cases.jsonl` 或 `tasks.jsonl`。 |
+| `runs/`、`reports/` | 回放结果、快照和报告。 |
+
+`check` 和 `prepare` 默认读取 `datasets/raw/`，可通过 `--root` 指定其他目录。首次全量准备可运行 `.venv/bin/python -m memory_evals prepare all --full --out datasets/prepared`。已有数据时直接使用 `run`，重新准备请指定新的输出目录。
+
 ### 跑一次离线基线
 
-下面的命令只需本地 LoCoMo 原始数据，不会调用模型。将 `DATA_ROOT` 指向含有 `user/LoCoMo/data/locomo10.json` 的目录。每次使用新的输出目录。
+下面的命令只需本地的 `datasets/raw/user/LoCoMo/data/locomo10.json`，不会调用模型。每次使用新的输出目录。
 
 ```sh
-.venv/bin/python -m memory_evals prepare locomo --root "$DATA_ROOT" --out runs/sample
+.venv/bin/python -m memory_evals prepare locomo --out runs/sample
 .venv/bin/python -m memory_evals run locomo --data runs/sample/locomo \
   --system full-context --offline-score --out runs/full
 .venv/bin/python -m memory_evals report runs/full --out reports/full.html
@@ -37,7 +49,7 @@ python3 -m venv .venv
 ## 沿着一道题读代码
 
 ```text
-原始对话 → datasets/ → runs/prepared/<dataset>/cases.jsonl
+datasets/raw/ → memory_evals/datasets/ → datasets/prepared/<dataset>/cases.jsonl
                                      ↓
                    runner/replay.py 按单元隔离、逐场回放
                         ├─ add_session(dialogue) → 写入轨迹
@@ -71,4 +83,4 @@ python3 -m venv .venv
 .venv/bin/ruff format --check .
 ```
 
-[tests/](tests/) 使用小样本和模型替身，运行时无需下载公开语料或提供 API Key。原始语料、数据库和已有评测结果留在本地的 `.cache/`、`runs/` 和 `reports/`。迁移前的内部模块路径已变更，脚本中直接导入旧模块时请改用上表中的包路径。
+[tests/](tests/) 使用小样本和模型替身，运行时无需下载公开语料或提供 API Key。HaluMem 专项脚本继续使用本地 `.cache/` 缓存。迁移前的内部模块路径已变更，脚本中直接导入旧模块时请改用上表中的包路径。

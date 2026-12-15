@@ -4,11 +4,11 @@
 
 ## 使用已准备的数据
 
-准备完成后，打开输出目录中的 `index.html` 查看子集、单元数与边界。以下示例假定已将数据准备到 `runs/prepared/`。逐套文件在 `runs/prepared/<dataset>/`。每个目录含 manifest.json 和 cases.jsonl 或 tasks.jsonl。长轨迹另有共享 history.jsonl。原始数据依旧留在外部，不重复提交。仅有任务的集合要在对应环境收集历史后才能评测记忆。
+打开 `datasets/prepared/index.html` 查看子集、单元数与边界。每套数据放在 `datasets/prepared/<dataset>/`，包含 `manifest.json` 和 `cases.jsonl` 或 `tasks.jsonl`。长轨迹另有共享的 `history.jsonl`。仅有任务的集合要在对应环境收集历史后才能评测记忆。
 
 ```sh
 .venv/bin/python -m pure_memory list
-.venv/bin/python -m pure_memory run timlmembench --data runs/prepared/timlmembench --users 1 --out runs/timl-first --checkpoints --constrain-ids --offline-score
+.venv/bin/python -m pure_memory run timlmembench --data datasets/prepared/timlmembench --users 1 --out runs/timl-first --checkpoints --constrain-ids --offline-score
 .venv/bin/python -m pure_memory recall --source runs/timl-first --out runs/timl-k3 --k 3
 .venv/bin/python -m pure_memory score --out runs/timl-k3 --offline-score
 .venv/bin/python -m pure_memory report runs/timl-first runs/timl-k3 --out reports/timl.html
@@ -18,13 +18,13 @@ run 默认使用本机 Ollama 的 qwen3:4b。准备目录按完整单元回放�
 
 ## 重新准备
 
-Python 3.12。基础依赖见根目录 requirements.txt，读取 Parquet 另装 requirements-data.txt。已在 octop-memory 1.0.7 上验证。下面的 DATA_ROOT 是已经下载的语料根目录，包含 user/、experience/ 上游检出文件与 data/ 下的 Hugging Face 语料。每套数据的加载函数在[注册表](../memory_evals/datasets/catalog.py)中指定。原始文件路径见[各数据集适配器](../memory_evals/datasets/)。可选 manifest.json 提供源仓库提交号。准备结果单独记录 SHA-256。准备、检查和读取已准备的文件不会调用模型。
+Python 3.12。基础依赖见根目录 requirements.txt，读取 Parquet 另装 requirements-data.txt。已在 octop-memory 1.0.7 上验证。`check` 和 `prepare` 默认从 `datasets/raw/` 读取 `user/`、`experience/` 下的上游仓库和 `data/` 下的 Hugging Face 语料。其他位置可用 `--root` 指定。每套数据的加载函数在[注册表](../memory_evals/datasets/catalog.py)中指定。原始文件路径见[各数据集适配器](../memory_evals/datasets/)。可选 manifest.json 提供源仓库提交号。准备结果单独记录 SHA-256。准备、检查和读取已准备的文件不会调用模型。
 
 ```sh
-.venv/bin/python -m pure_memory check --root "$DATA_ROOT" --out runs/audit-new
-.venv/bin/python -m pure_memory prepare all --root "$DATA_ROOT" --out runs/sample
-.venv/bin/python -m pure_memory prepare locomo --root "$DATA_ROOT" --full --out runs/locomo-full
-.venv/bin/python -m pure_memory prepare all --root "$DATA_ROOT" --full --out runs/prepared-new
+.venv/bin/python -m pure_memory check --out runs/audit-new
+.venv/bin/python -m pure_memory prepare all --out runs/sample
+.venv/bin/python -m pure_memory prepare locomo --full --out runs/locomo-full
+.venv/bin/python -m pure_memory prepare all --full --out datasets/prepared-new
 ```
 
 check 扫描所选子集的全部结构和引用。prepare 默认每个来源或域取首个单元，--limit N 扩大采样，--full 遍历表中选定子集。PAL 按用户选取并展开多个查询，STATE 按每域测试题限制，SWE 保留完整经验库。任一来源失败会继续检查其他来源、记录错误并返回非零状态。--out 每次指定新目录。上游语料、参考文件、SQLite、模型结果只保存在本地。
@@ -71,8 +71,8 @@ check 扫描所选子集的全部结构和引用。prepare 默认每个来源或
 被测系统可通过 `--system` 在 `octop`（默认，支持 `--recall-mode recall|search`）、`no-memory`（下限基线）与 `full-context`（上限/裁判校准基线，可选 `--max-context-chars`）之间切换。示例：
 
 ```sh
-.venv/bin/python -m pure_memory run locomo --data runs/prepared/locomo --users 1 --system no-memory --offline-score --out runs/locomo-nomem
-.venv/bin/python -m pure_memory run locomo --data runs/prepared/locomo --users 1 --model-config configs/models.example.toml --extractor-provider openai-compat --extractor gpt-4o-mini --judge-provider tencent-tokenhub --judge hy4-flash --out runs/locomo-custom
+.venv/bin/python -m pure_memory run locomo --data datasets/prepared/locomo --users 1 --system no-memory --offline-score --out runs/locomo-nomem
+.venv/bin/python -m pure_memory run locomo --data datasets/prepared/locomo --users 1 --model-config configs/models.example.toml --extractor-provider openai-compat --extractor gpt-4o-mini --judge-provider tencent-tokenhub --judge hy4-flash --out runs/locomo-custom
 ```
 
 [Ollama 客户端](../memory_evals/providers/ollama.py) 默认关闭 `--constrain-ids`。启用后，`ConstrainedOllama` 在生成候选记忆时约束 JSON 结构，并把引用 ID 限制在本批对话中。它不读取答案，也不保证引用语义正确。比较两轮结果前，请核对 `manifest.json` 中的 `decoder` 和提炼模型配置。通用流程只登记 Reader 配置，真正生成答案的流程见 [HaluMem 专项指南](../docs/halumem.md)。
@@ -80,7 +80,7 @@ check 扫描所选子集的全部结构和引用。prepare 默认每个来源或
 原始文件的 HaluMem 和 LoCoMo 入口保留，默认首个用户首场。--sessions 仅用于这两种原始文件。准备后的数据使用各自的评测边界。
 
 ```sh
-.venv/bin/python -m pure_memory run halumem --data .cache/HaluMem-Medium.jsonl --out runs/halu-one
-.venv/bin/python -m pure_memory run locomo --data "$DATA_ROOT/user/LoCoMo/data/locomo10.json" --out runs/locomo-one
+.venv/bin/python -m pure_memory run halumem --data datasets/raw/data/HaluMem/HaluMem-Medium.jsonl --out runs/halu-one
+.venv/bin/python -m pure_memory run locomo --data datasets/raw/user/LoCoMo/data/locomo10.json --out runs/locomo-one
 .venv/bin/python -m unittest discover
 ```
