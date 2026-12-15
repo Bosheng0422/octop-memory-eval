@@ -11,15 +11,27 @@
 
 ## 从这里开始
 
-在仓库根目录使用 Python 3.12 或更高版本。已有虚拟环境可以直接运行。
+在仓库根目录运行以下命令。需要 Make 和带 `venv` 的 Python 3.12 或更高版本。默认使用 `python3.12`，也可指定 `make setup PYTHON=python3`。
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m memory_evals list
+make setup
 ```
 
-读取 Parquet 时另装 `requirements-data.txt`。也可以通过 `pip install -e .` 安装 `memory-evals` 命令。旧入口 `python -m pure_memory` 和根目录的 HaluMem 脚本继续可用。
+这会在 `.venv/` 中安装当前仓库的 `memory-evals` 命令、DuckDB 和 Ruff，并按 [requirements.txt](requirements.txt) 重新安装 `octop-memory==1.0.7` 的发布包，替换同名的本地可编辑安装。测试其他源码版本时请使用独立环境。旧入口 `python -m pure_memory` 和根目录的 HaluMem 脚本继续可用。
+
+`make doctor` 可单独检查依赖一致性、实际导入路径、临时 SQLite 记忆库和 CLI。用 `.venv/bin/memory-evals list` 查看已注册的数据集。
+
+### 在新服务器上准备 PersonaMem V1 32K
+
+只需运行下面一条命令，其中已包含 `make setup`。
+
+```sh
+make setup-personamem
+```
+
+首次运行从 [Hugging Face 的固定版本](https://huggingface.co/datasets/bowen-upenn/PersonaMem-v1/tree/a8076d5608c93ba2a28983cd78aa99b01a163ae7) 下载两个源文件，生成 `datasets/prepared/personamem/` 下的 589 道题。已有标准化数据会校验后复用。下载文件和标准化数据均检查 SHA-256，校验失败时保留已有文件并停止。单独准备此集合不会改动全库索引。
+
+以上命令不调用模型。正式回放前，按 [模型配置](configs/models.example.toml) 准备提炼和裁判服务。默认使用本机 Ollama 的 `qwen3:4b`。使用远程 API 时通过环境变量提供密钥。搭配远程模型无需在评测机启动 Octop 服务或部署 GPU。
 
 ### 本地数据目录
 
@@ -28,7 +40,7 @@ python3 -m venv .venv
 | 目录 | 内容 |
 | --- | --- |
 | `datasets/raw/` | 原始数据。上游仓库位于 `user/` 和 `experience/`，另行下载的语料位于 `data/`，版本记录见 `manifest.json`。 |
-| `datasets/prepared/` | 标准化数据。打开 `index.html` 查看清单，按数据集读取 `cases.jsonl` 或 `tasks.jsonl`。 |
+| `datasets/prepared/` | 标准化数据。按数据集读取 `cases.jsonl` 或 `tasks.jsonl`。批量准备时另有 `index.html` 清单。 |
 | `runs/`、`reports/` | 回放结果、快照和报告。 |
 
 `check` 和 `prepare` 默认读取 `datasets/raw/`，可通过 `--root` 指定其他目录。首次全量准备可运行 `.venv/bin/python -m memory_evals prepare all --full --out datasets/prepared`。已有数据时直接使用 `run`，重新准备请指定新的输出目录。
@@ -77,7 +89,7 @@ datasets/raw/ → memory_evals/datasets/ → datasets/prepared/<dataset>/cases.j
 ## 开发与验证
 
 ```sh
-.venv/bin/python -m pip install -r requirements-dev.txt
+make setup
 .venv/bin/python -m unittest discover -v
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .

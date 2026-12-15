@@ -4,7 +4,7 @@
 
 ## 使用已准备的数据
 
-打开 `datasets/prepared/index.html` 查看子集、单元数与边界。每套数据放在 `datasets/prepared/<dataset>/`，包含 `manifest.json` 和 `cases.jsonl` 或 `tasks.jsonl`。长轨迹另有共享的 `history.jsonl`。仅有任务的集合要在对应环境收集历史后才能评测记忆。
+在仓库根目录执行 `make setup` 安装环境，或使用 `make setup-personamem` 同时准备 PersonaMem V1 32K，详见[环境说明](../README.md#从这里开始)。每套数据放在 `datasets/prepared/<dataset>/`，包含 `manifest.json` 和 `cases.jsonl` 或 `tasks.jsonl`。批量准备生成的 `index.html` 汇总子集、单元数与边界。长轨迹另有共享的 `history.jsonl`。仅有任务的集合要在对应环境收集历史后才能评测记忆。
 
 ```sh
 .venv/bin/python -m pure_memory list

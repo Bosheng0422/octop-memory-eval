@@ -23,6 +23,9 @@ from .snapshot import save_checkpoint
 def _detect_octop_commit() -> str | None:
     package_path = Path(octop_memory.__file__).resolve()
     for parent in package_path.parents:
+        # A wheel in the eval repo's .venv has no source checkout of its own.
+        if parent.name in {"site-packages", "dist-packages"}:
+            return None
         if (parent / ".git").exists():
             try:
                 res = subprocess.run(
