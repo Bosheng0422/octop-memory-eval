@@ -101,9 +101,7 @@ class EvidenceConstraintTest(unittest.TestCase):
                     body = json.loads(http.call_args.args[0].data)
                     self.assertEqual(body["messages"][-1]["content"], query)
                     schema = body["format"]
-                    if query not in (prompt, retry) or (
-                        not enabled and query == prompt
-                    ):
+                    if query not in (prompt, retry) or not enabled:
                         self.assertEqual(schema, "json")
                         continue
                     fields = schema["properties"]["candidates"]["items"]["properties"]

@@ -5,9 +5,10 @@ from __future__ import annotations
 import math
 import threading
 import time
-from typing import Any, Literal
+from contextlib import contextmanager
+from typing import Any
 
-from octop_memory.ports.llm import LLMTier
+from memory_evals.core.progress import emit
 
 from .config import ModelSpec
 
@@ -129,6 +130,18 @@ class MeteredLLMClient:
         )
         self.last_usage: dict[str, int] | None = None
 
+        self._records = None
+
+    @contextmanager
+    def observe_calls(self):
+        """Collect metadata for just this session, never messages or model output."""
+        previous = self._records
+        self._records = []
+        try:
+            yield self._records
+        finally:
+            self._records = previous
+
     @property
     def calls(self) -> int:
         return self.accumulator.calls
@@ -137,46 +150,51 @@ class MeteredLLMClient:
     def truncation_events(self) -> list[dict[str, Any]]:
         return getattr(self._inner, "truncation_events", [])
 
-    def call_llm(
-        self,
-        prompt: str,
-        *,
-        tier: LLMTier = "light",
-        system: str | None = None,
-        max_tokens: int | None = None,
-        temperature: float | None = None,
-        response_format: Literal["text", "json"] = "text",
-    ) -> str:
-        eff_temp = (
-            self.spec.temperature
-            if temperature is None and self.spec is not None
-            else temperature
-        )
-        eff_max = (
-            self.spec.max_tokens
-            if max_tokens is None and self.spec is not None
-            else max_tokens
-        )
+    def call_llm(self, prompt: str, **options: Any) -> str:
+        # Forward octop-memory calls verbatim, including omitted optional keys.
+        if self.spec is not None and self.spec.role != "extractor":
+            for key in ("temperature", "max_tokens"):
+                default = getattr(self.spec, key)
+                if options.get(key) is None and default is not None:
+                    options[key] = default
         start = time.perf_counter()
         self.last_usage = None
+        emit("request")
+        ok = False
         try:
-            text = self._inner.call_llm(
-                prompt,
-                tier=tier,
-                system=system,
-                max_tokens=eff_max,
-                temperature=eff_temp,
-                response_format=response_format,
-            )
-        except Exception:
+            text = self._inner.call_llm(prompt, **options)
+            ok = True
+            return text
+        finally:
             elapsed = (time.perf_counter() - start) * 1000.0
-            self.accumulator.record(latency_ms=elapsed, usage=None, error_occurred=True)
-            raise
-        elapsed = (time.perf_counter() - start) * 1000.0
-        usage = normalize_usage(getattr(self._inner, "last_usage", None))
-        self.last_usage = usage
-        self.accumulator.record(latency_ms=elapsed, usage=usage, error_occurred=False)
-        return text
+            usage = normalize_usage(getattr(self._inner, "last_usage", None))
+            self.last_usage = usage
+            self.accumulator.record(
+                latency_ms=elapsed, usage=usage, error_occurred=not ok
+            )
+            reason = getattr(self._inner, "last_finish_reason", None)
+            if self._records is not None:
+                self._records.append(
+                    dict(
+                        tier=options.get("tier", "light"),
+                        max_tokens=options.get("max_tokens"),
+                        temperature=options.get("temperature"),
+                        response_format=options.get("response_format", "text"),
+                        prompt_chars=len(prompt),
+                        latency_ms=round(elapsed, 3),
+                        usage=usage,
+                        ok=ok,
+                        finish_reason=reason
+                        if reason in ("stop", "length", "content_filter")
+                        else None,
+                    )
+                )
+            emit(
+                "response",
+                ms=round(elapsed),
+                error=int(not ok),
+                truncated=int(reason == "length"),
+            )
 
     def usage_summary(self) -> dict[str, Any]:
         return self.accumulator.summary()

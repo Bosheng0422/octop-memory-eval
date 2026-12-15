@@ -28,7 +28,8 @@ from memory_evals.halumem.store import (
 )
 from memory_evals.halumem.summarize_medium import write_report
 from memory_evals.providers.ollama import OllamaClient
-from memory_evals.systems.octop.ingest import EXTRACTION_BUDGET, UserMemory
+from memory_evals.systems.octop.defaults import extraction_budget, native_defaults
+from memory_evals.systems.octop.ingest import UserMemory
 
 
 def now():
@@ -53,7 +54,8 @@ def config_for(args, selected):
         "data_sha256": DATA_SHA,
         "data_revision": DATA_REV,
         "rubric_revision": HALUMEM_REVISION,
-        "extraction_budget": EXTRACTION_BUDGET,
+        "extraction_budget": extraction_budget(),
+        "native_defaults": native_defaults(),
         "octop_memory_version": version("octop-memory"),
         "user_indices": selected,
         "schema_version": 1,
@@ -110,12 +112,12 @@ def clients_for(args, cfg):
         client = TencentTokenHubClient(model, api_key=key)
         client.preflight()
         return (
-            client,
+            TencentTokenHubClient(model, api_key=key, native=True),
             client,
             TencentTokenHubClient(model, api_key=key, json_schema=judge_schema),
         )
     return (
-        OllamaClient(args.extractor, recover_extraction=True),
+        OllamaClient(args.extractor, native=True),
         OllamaClient(args.reader),
         OllamaClient(args.judge, json_schema=judge_schema),
     )

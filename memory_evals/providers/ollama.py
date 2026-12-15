@@ -148,13 +148,23 @@ def _completed_items(content, key, other_ids):
 
 class OllamaClient:
     def __init__(
-        self, model: str, *, json_schema=None, recover_extraction: bool = False
+        self,
+        model: str,
+        *,
+        json_schema=None,
+        recover_extraction: bool = False,
+        native: bool = False,
+        timeout_seconds=720,
+        retry=True,
     ):
         self.model = model
+        self.timeout_seconds = timeout_seconds
+        self.native = native
+        self.retry = retry and not native
         self.json_schema = json_schema
         self.calls = 0
         self.incomplete_responses = 0
-        self.recover_extraction = recover_extraction
+        self.recover_extraction = recover_extraction and not native
         self.truncation_events = []
         self.last_usage = None
 
@@ -184,7 +194,14 @@ class OllamaClient:
                 "seed": 42,
             },
         }
-        if "qwen3" in self.model.lower():
+        if self.native:
+            # Pass through only sampling options supplied by octop-memory.
+            payload["options"] = {
+                k: v
+                for k, v in (("num_predict", max_tokens), ("temperature", temperature))
+                if v is not None
+            }
+        elif "qwen3" in self.model.lower():
             payload["think"] = False
         if response_format == "json":
             payload["format"] = self.json_schema or "json"
@@ -194,6 +211,7 @@ class OllamaClient:
                 if batch is not None and batch[0] == "candidates":
                     payload["format"] = _candidate_retry_schema()
         self.last_usage = None
+        self.last_finish_reason = None
         return self._generate(payload, tier, depth=0)
 
     def _generate(self, payload, tier, depth):
@@ -204,20 +222,26 @@ class OllamaClient:
         )
         # A cancelled generation sometimes arrives as HTTP 200 with done=false.
         # Retry that transport failure once before surfacing it to the library.
-        for attempt in range(2):
+        for attempt in range(2 if self.retry else 1):
             self.calls += 1
             try:
-                with urlopen(req, timeout=720) as response:
+                with urlopen(req, timeout=self.timeout_seconds) as response:
                     result = json.load(response)
             except (OSError, ValueError, IncompleteRead) as exc:
-                if attempt == 0 and (
-                    not isinstance(exc, HTTPError)
-                    or exc.code in {429, 500, 502, 503, 504}
+                if (
+                    self.retry
+                    and attempt == 0
+                    and (
+                        not isinstance(exc, HTTPError)
+                        or exc.code in {429, 500, 502, 503, 504}
+                    )
                 ):
                     sleep(1)
                     continue
                 raise LLMClientError(f"Ollama request failed: {exc}") from exc
-            if result.get("done_reason") == "length":
+            self.last_finish_reason = result.get("done_reason")
+            self.last_usage = normalize_usage(result)
+            if self.last_finish_reason == "length":
                 if self.recover_extraction and payload.get("format"):
                     original = payload["messages"][-1]["content"].partition(
                         _PARSE_RETRY_MARKER
@@ -227,19 +251,20 @@ class OllamaClient:
                         return self._retry_split(batch, payload, tier, depth)
                 raise LLMClientError("Ollama reached the generation token limit")
             if result.get("done"):
-                self.last_usage = normalize_usage(result)
                 content = result.get("message", {}).get("content", "")
                 # Some Qwen templates put the reasoning prefix in content even
                 # when thinking was disabled. Forward the visible completion only.
-                if "qwen3" in self.model.lower() and "</think>" in content:
+                if (
+                    not self.native
+                    and "qwen3" in self.model.lower()
+                    and "</think>" in content
+                ):
                     content = content.rsplit("</think>", 1)[1].strip()
                 if content.strip():
                     return content
                 raise LLMClientError("Ollama returned empty output")
             self.incomplete_responses += 1
-        raise LLMClientError(
-            f"Ollama did not finish the {tier} request after two attempts"
-        )
+        raise LLMClientError(f"Ollama did not finish the {tier} request")
 
     def _retry_split(self, batch, payload, tier, depth):
         # 输出超出 token 上限时，将同批原话拆开重试，再把结构化结果合并交回 Octop。

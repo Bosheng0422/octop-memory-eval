@@ -31,7 +31,10 @@ def _recall(user, q, k):
     thread = "probe-" + q["id"]
     start = perf_counter()
     result = user.service.recall(
-        q["question"], thread_id=thread, session_id=thread, limit=k
+        q["question"],
+        thread_id=thread,
+        session_id=thread,
+        **({} if k is None else {"limit": k}),
     )
     return dict(
         **q,
@@ -41,7 +44,7 @@ def _recall(user, q, k):
     )
 
 
-def query_checkpoint(path: Path, questions: list[dict], k: int) -> list[dict]:
+def query_checkpoint(path: Path, questions: list[dict], k: int | None) -> list[dict]:
     # Recall may update thread state, so never open the original snapshot for writing.
     with TemporaryDirectory() as temp:
         db = Path(temp) / "work.sqlite"

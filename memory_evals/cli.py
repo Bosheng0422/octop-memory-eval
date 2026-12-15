@@ -56,6 +56,10 @@ def _add_role_args(parser, role, *, with_extractor_opts=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    dashboard = commands.add_parser(
+        "dashboard", help="Serve the local evaluation dashboard"
+    )
+    dashboard.add_argument("--port", type=positive, default=8771)
     commands.add_parser(
         "list", help="List dataset scopes, evidence types and prerequisites"
     )
@@ -105,7 +109,15 @@ def main():
     run.add_argument(
         "--checkpoints",
         action="store_true",
-        help="Save SQLite backups before each question group",
+        help="Save session boundaries for recovery and pre-question SQLite backups",
+    )
+    run.add_argument(
+        "--resume-from", type=Path, help="Branch an Octop replay with saved checkpoints"
+    )
+    run.add_argument(
+        "--from-session",
+        type=positive,
+        help="First session to replay again (1-based, across units)",
     )
     run.add_argument("--replay-only", action="store_true")
     again = commands.add_parser(
@@ -113,7 +125,11 @@ def main():
     )
     again.add_argument("--source", type=Path, required=True)
     for sub in (run, again):
-        sub.add_argument("--k", type=positive, default=5)
+        sub.add_argument(
+            "--k",
+            type=positive,
+            help="Explicit recall limit (default: use the memory system default)",
+        )
     rescore = commands.add_parser("score", help="Grade an existing replay")
     for sub in (run, rescore):
         sub.add_argument(
@@ -133,6 +149,12 @@ def main():
     for sub in (check_cmd, prep, run, again, rescore, report):
         sub.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.command == "dashboard":
+        from memory_evals.dashboard.server import serve
+
+        if args.port > 65535:
+            parser.error("Invalid port")
+        return serve(args.port)
     if args.command == "list":
         for name, profile in PROFILES.items():
             print(
@@ -169,6 +191,10 @@ def main():
         file_config=file_config,
     )
     if args.command == "run":
+        if (args.resume_from is None) != (args.from_session is None):
+            parser.error("Use --resume-from and --from-session together")
+        if args.resume_from is not None and args.system != "octop":
+            parser.error("Session resume requires --system octop")
         profile = PROFILES[args.dataset]
         if profile.mode == "task":
             parser.error(profile.note)
@@ -201,7 +227,7 @@ def main():
             recall_mode=args.recall_mode,
             max_chars=args.max_context_chars,
         )
-        prepared = args.data.is_dir()
+        prepared = args.data.is_dir() or args.resume_from is not None
         replay(
             args.dataset,
             args.data,
@@ -211,6 +237,8 @@ def main():
             limit_sessions=args.sessions if prepared else args.sessions or 1,
             k=args.k,
             checkpoints=args.checkpoints,
+            resume_from=args.resume_from,
+            from_session=args.from_session,
             models={
                 "extractor": extractor_spec if args.system == "octop" else None,
                 "reader": reader_spec,

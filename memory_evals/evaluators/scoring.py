@@ -3,6 +3,7 @@
 import json
 from collections import Counter
 
+from memory_evals.core import progress
 from memory_evals.core.files import dump as write_json
 from memory_evals.datasets.catalog import PROFILES
 from memory_evals.metrics.coverage import aggregate, binary
@@ -21,6 +22,7 @@ def refs(rows):
 
 def assess_questions(row, active, raw, judge, support_client, mode):
     for q in row["questions"]:
+        progress.emit("question")
         body = visible(q["rendered"])
         snippets = []
         for rank, s in enumerate(q["snippets"], start=1):
@@ -59,6 +61,17 @@ def assess_questions(row, active, raw, judge, support_client, mode):
             and not q.get("unscorable")
             else None
         )
+        valid = (
+            sufficiency.get("supported") is not None
+            if sufficiency is not None
+            else bool(evidence)
+            and all(e["recall"]["score"] is not None for e in evidence)
+        )
+        progress.emit(
+            "evaluated",
+            valid=int(valid),
+            invalid=int(not valid and bool(evidence or sufficiency)),
+        )
         yield dict(
             id=q["id"],
             kind=q["kind"],
@@ -75,7 +88,8 @@ def assess(rows, judge, support_client=None, mode="turn"):
     active = {}
     raw = {}
     candidate_sources = set()
-    for row in rows:
+    for index, row in enumerate(rows, 1):
+        progress.emit("storage", index=index, points=len(row["points"]))
         if row["user"] != previous:
             active.clear()
             raw.clear()
@@ -152,6 +166,8 @@ def score(
     judge_client=None,
 ):
     info = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    if progress.ENABLED:
+        progress.emit("scoring", **progress.replay_workload(out, info))
     profile = PROFILES[info["dataset"]]
     mode = profile.mode
     semantic = mode == "fact"
@@ -193,12 +209,18 @@ def score(
             for i, record in enumerate(
                 assess(map(json.loads, stream), judge, support_client, mode), 1
             ):
-                print(json.dumps(record, ensure_ascii=False), file=detail)
+                print(
+                    json.dumps(record, ensure_ascii=False),
+                    file=detail,
+                    flush=progress.ENABLED,
+                )
+                progress.emit("scored", scored=i)
                 yield record
             if i != info["sessions"]:
                 raise ValueError("Incomplete replay")
 
         summary = aggregate(scored())
+    progress.emit("summary")
     (out / "scores.tmp").replace(out / "scores.jsonl")
     judge_usage = (
         support_client.usage_summary()
@@ -227,5 +249,7 @@ def score(
         judge_usage=judge_usage,
         fact_judge_usage=fact_judge_usage,
     )
+    if "extraction" in info:
+        summary["extraction"] = info["extraction"]
     write_json(out / "summary.json", summary)
     return summary

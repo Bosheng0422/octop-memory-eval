@@ -473,6 +473,7 @@ function memoryView(s) {
   const warnings = [
     ...list(ext.warnings),
     ext.cap_warning,
+    ext.failure_reason && "候选提炼失败 · " + ext.failure_reason,
     ...list(ext.episodes?.warnings),
     ext.episodes?.failure_reason,
   ].filter(Boolean);

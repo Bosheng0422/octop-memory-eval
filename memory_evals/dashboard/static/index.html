@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Octop Eval · 记忆评测</title>
+    <link rel="icon" href="/logo.svg" />
+    <link rel="stylesheet" href="/ui.css" />
+    <link rel="stylesheet" href="/benchmarks.css" />
+    <script src="/core.js" defer></script>
+    <script src="/overview.js" defer></script>
+    <script src="/views.js" defer></script>
+    <script src="/benchmarks.js" defer></script>
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header id="top">
+      <div class="wrap top-inner">
+        <a href="#overview" class="brand"
+          ><img width="34" height="34" src="/logo.svg" alt="" />Octop <b>Eval</b></a
+        >
+        <nav aria-label="页面导航" id="nav"></nav>
+        <div class="connection"><i></i><span id="health">正在连接</span></div>
+      </div>
+    </header>
+    <main class="wrap">
+      <div id="progress"></div>
+      <div id="page"><p class="empty">正在读取评测记录…</p></div>
+    </main>
+    <div id="hint" hidden></div>
+    <dialog id="modal" aria-labelledby="modal-title"></dialog>
+    <div id="notice" role="status" hidden></div>
+  </body>
+</html>

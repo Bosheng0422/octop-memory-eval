@@ -19,10 +19,11 @@ from octop_memory.service import MemoryService
 from octop_memory.storage.backends.sqlite import SqliteMemoryBackend
 
 from memory_evals.core.dialogue import normalize_session
+from memory_evals.core.progress import emit
+from memory_evals.systems.octop.extraction import extract_session
 
 _TRACE_PREFIX = "halumem_eval/session/"
 _LAST_SESSION = "halumem_eval/last_session"
-EXTRACTION_BUDGET = {"short_messages": 16, "short_tokens": 2048, "long_tokens": 8192}
 
 
 def _record(row) -> dict:
@@ -88,6 +89,16 @@ class UserMemory:
             for a in sorted(rows, key=lambda atom: (atom.created_at, atom.id))
         ]
 
+    def verify_boundary(self, trace: dict) -> None:
+        session_id = trace["session_id"]
+        saved = self.memory.get_meta(_TRACE_PREFIX + session_id)
+        if (
+            self.memory.get_meta(_LAST_SESSION) != session_id
+            or not saved
+            or json.loads(saved)["input_sha256"] != trace["input_sha256"]
+        ):
+            raise ValueError("Resume checkpoint session mismatch")
+
     def ingest(self, session_id: str, dialogue: list[dict]) -> dict:
         """Capture and promote this session, or return its exact original committed trace."""
         if not isinstance(session_id, str) or not session_id:
@@ -132,33 +143,8 @@ class UserMemory:
                 "events": events,
             }
         )
-        budget = EXTRACTION_BUDGET[
-            "short_tokens"
-            if len(events) <= EXTRACTION_BUDGET["short_messages"]
-            else "long_tokens"
-        ]
-        split_events = getattr(self.client, "truncation_events", [])
-        split_start = len(split_events)
-        # 核心提炼和候选晋升由 Octop 实现。这个调用也会返回情节提炼的结果。
-        extraction = runtime.extract(
-            {
-                "session_id": session_id,
-                "promote": True,
-                "regen_pages": False,
-                "max_tokens": budget,
-            }
-        )
-        extraction["max_tokens"] = budget
-        extraction["truncation_retries"] = split_events[split_start:]
-        for retry in extraction["truncation_retries"]:
-            extraction["warnings"].append(
-                f"{retry['key']}: token limit on {retry['input_events']} events; "
-                f"split into {retry['retry_sizes']} ({retry['outcome']})"
-            )
-        if extraction.get("failure_reason"):
-            raise RuntimeError(
-                f"Extraction failed for {session_id}: {extraction['failure_reason']}"
-            )
+        emit("extract")
+        extraction = extract_session(runtime, session_id, self.client)
         # 从库里回读成功捕获的事件，并按输入顺序呈现。
         stored = self.memory.list_raw(session_id=session_id, limit=sys.maxsize)
         by_id = {row.id: row for row in stored}

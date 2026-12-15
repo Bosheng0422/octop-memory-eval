@@ -33,6 +33,7 @@ def main():
         grade_answer,
         grade_memory_point,
     )
+    from memory_evals.systems.octop.defaults import native_defaults
     from memory_evals.systems.octop.single import run_memory
 
     uuid, dialogue, qa = load_case(args.data, args.question_index)
@@ -44,7 +45,7 @@ def main():
                 "Tencent personal mode uses the model selected in the OpenCode profile"
             )
         # The human opens a new chat for every turn. The runner has no cloud credential.
-        client = reader = InteractiveModelClient()
+        client = reader = extractor = InteractiveModelClient()
         model_config = {
             "host": "OpenCode interactive",
             "configured_model": "tencent/hy4-flash",
@@ -55,18 +56,22 @@ def main():
     else:
         client = OllamaClient(args.model or "qwen3:4b")
         reader = OllamaClient(args.reader_model or "gemma:2b")
+        extractor = OllamaClient(client.model, native=True)
         model_config = {
             "extraction_and_judge_model": client.model,
             "reader_model": reader.model,
             "judge_response_format": "json",
             "host": "local Ollama",
-            "context_window": 16384,
-            "seed": 42,
-            "repeat_penalty": 1.1,
-            "default_output_limit": 4096,
-            "qwen_thinking_requested": False,
+            "reader_judge_options": {
+                "context_window": 16384,
+                "seed": 42,
+                "repeat_penalty": 1.1,
+                "default_output_limit": 4096,
+                "qwen_thinking_requested": False,
+            },
         }
         default_report = "halumem-one.json"
+    model_config["native_defaults"] = native_defaults()
     report_path = args.report or Path("reports") / default_report
     report = {
         "source": {
@@ -95,9 +100,14 @@ def main():
         # 每个阶段写入可独立打开的报告，失败时保留已完成的阶段结果。
         report.update(
             status=status,
-            model_calls=client.calls + (0 if reader is client else reader.calls),
+            model_calls=client.calls
+            + (0 if reader is client else reader.calls + extractor.calls),
             incomplete_model_responses=client.incomplete_responses
-            + (0 if reader is client else reader.incomplete_responses),
+            + (
+                0
+                if reader is client
+                else reader.incomplete_responses + extractor.incomplete_responses
+            ),
         )
         with NamedTemporaryFile(
             mode="w", dir=report_path.parent, delete=False, encoding="utf-8"
@@ -113,7 +123,7 @@ def main():
             flush=True,
         )
         # 单题适配器完成捕获、提炼和召回，返回可查看的内存轨迹。
-        memory = run_memory(dialogue, qa["question"], client)
+        memory = run_memory(dialogue, qa["question"], extractor)
         report["memory"] = memory
         save("answering")
         print(

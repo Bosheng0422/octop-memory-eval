@@ -18,6 +18,7 @@ from octop_memory.storage.backends.sqlite import SqliteMemoryBackend
 
 from memory_evals.core.dialogue import normalize_dialogue
 
+from .extraction import extract_session
 from .ingest import capture_event
 
 
@@ -64,14 +65,7 @@ def run_memory(dialogue: list[dict], question: str, client: LLMClient) -> dict:
             capture.append(
                 {"session_id": session_id, "submitted": len(events), **stats}
             )
-            extraction = runtime.extract(
-                {"session_id": session_id, "promote": True, "regen_pages": False}
-            )
-            if extraction.get("failure_reason"):
-                raise RuntimeError(
-                    f"Extraction failed for {session_id}: {extraction['failure_reason']}"
-                )
-            extractions.append(extraction)
+            extractions.append(extract_session(runtime, session_id, client))
 
         recall = MemoryService(memory).recall(
             question, thread_id=query_session, session_id=query_session

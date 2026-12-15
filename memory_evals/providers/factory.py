@@ -12,7 +12,12 @@ from octop_memory.ports.llm import NoopLLMClient
 from memory_evals.providers.ollama import ConstrainedOllama, OllamaClient
 from memory_evals.providers.tencent import DEFAULT_TENCENT_MODEL, TencentTokenHubClient
 
-from .config import ModelSpec, resolve_model_spec, validate_base_url
+from .config import (
+    ModelSpec,
+    openai_transport_defaults,
+    resolve_model_spec,
+    validate_base_url,
+)
 from .metering import MeteredLLMClient
 from .openai_compat import MeteredOpenAICompatClient
 
@@ -34,6 +39,7 @@ def build_client(
     metered: bool = True,
 ) -> Any:
     """Construct a role-specific LLMClient from a ModelSpec."""
+    native = spec.role == "extractor"
     if spec.provider == "noop":
         inner: Any = NoopLLMClient()
         inner.model = spec.model or "noop"
@@ -44,7 +50,7 @@ def build_client(
         inner = cls(
             spec.model,
             json_schema=schema,
-            recover_extraction=spec.role == "extractor",
+            native=native,
         )
         return MeteredLLMClient(inner, spec=spec) if metered else inner
 
@@ -58,6 +64,7 @@ def build_client(
             model=spec.model or DEFAULT_TENCENT_MODEL,
             api_key=key,
             json_schema=schema,
+            native=native,
         )
         return MeteredLLMClient(inner, spec=spec) if metered else inner
 
@@ -72,6 +79,8 @@ def build_client(
             explicit_key = _read_credential_file(spec.credential_file)
         elif parts.scheme == "https" and not os.environ.get(key_env):
             raise ValueError(f"Set {key_env} before using a remote model")
+        transport = openai_transport_defaults() if native else {}
+        transport["timeout_seconds"] = spec.timeout_seconds
         inner = MeteredOpenAICompatClient(
             base_url=url,
             model=spec.model,
@@ -79,9 +88,9 @@ def build_client(
             api_key=explicit_key,
             api_key_env=key_env,
             json_schema=schema,
-            timeout_seconds=spec.timeout_seconds,
-            default_temperature=spec.temperature,
-            default_max_tokens=spec.max_tokens,
+            default_temperature=None if native else spec.temperature,
+            default_max_tokens=None if native else spec.max_tokens,
+            **transport,
         )
         return MeteredLLMClient(inner, spec=spec) if metered else inner
 

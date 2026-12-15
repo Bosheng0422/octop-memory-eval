@@ -224,8 +224,8 @@ class SystemAdapterTests(unittest.TestCase):
             )
             octop_manifest = json.loads((octop_out / "manifest.json").read_text())
             self.assertEqual(octop_manifest["system"]["name"], "octop")
-            self.assertEqual(octop_manifest["extractor_usage"]["calls"], 2)
-            self.assertEqual(octop_manifest["extractor_usage"]["prompt_tokens"], 40)
+            self.assertEqual(octop_manifest["extractor_usage"]["calls"], 3)
+            self.assertEqual(octop_manifest["extractor_usage"]["prompt_tokens"], 60)
             self.assertEqual(
                 octop_manifest["models"]["extractor"]["model"], "fixture-ext"
             )

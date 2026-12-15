@@ -11,6 +11,8 @@ from tempfile import NamedTemporaryFile
 
 from memory_evals.core.paths import ROOT
 from memory_evals.halumem.data import DATA_SHA
+from memory_evals.metrics.extraction import outcome
+from memory_evals.metrics.extraction import summarize as summarize_extraction
 
 DEFAULT_DATA = ROOT / ".cache/HaluMem-Medium.jsonl"
 LABELS = ("Correct", "Omission", "Hallucination")
@@ -87,6 +89,9 @@ def summarize(session):
             if "source_status" in session
             else {}
         ),
+        "extraction": outcome(memory["extraction"])
+        if memory and memory.get("extraction")
+        else None,
         "atom_count": len(memory["atom_changes"]["created"]) if memory else None,
         "grades": {key: grades[key] for key in LABELS},
     }
@@ -94,7 +99,11 @@ def summarize(session):
 
 def metrics(users):
     rows = [s for u in users for s in u["sessions"]]
+    counts = Counter()
+    for row in rows:
+        counts.update(row.get("extraction") or {})
     return {
+        "extraction": summarize_extraction(counts),
         "session_count": len(rows),
         "completed_sessions": sum(s["status"] == "complete" for s in rows),
         "question_count": sum(s["question_count"] for s in rows),

@@ -39,6 +39,14 @@ class IngestResult:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+class ExtractionUnavailable(RuntimeError):
+    """Stop a run on infrastructure errors rather than score a broken endpoint."""
+
+    def __init__(self, extraction):
+        self.extraction = extraction
+        super().__init__(f"Extraction failed: {extraction['failure_reason']}")
+
+
 class MemorySystem(ABC):
     """Cross-system interface for isolated replay, retrieval, and diagnostics."""
 
@@ -68,7 +76,7 @@ class MemorySystem(ABC):
         self,
         query: str,
         *,
-        k: int = 5,
+        k: int | None = None,
         thread_id: str | None = None,
         as_of: str | None = None,
     ) -> SearchResult:
@@ -77,6 +85,10 @@ class MemorySystem(ABC):
     def checkpoint(self, dest: Path) -> str | None:
         """Persist a restorable snapshot of the current store and return its SHA-256."""
         return None
+
+    def restore(self, unit_id: str, checkpoint: Path, trace: dict) -> None:
+        """Open a private copy of a committed session boundary."""
+        raise NotImplementedError("This system does not support session recovery")
 
     def manifest_info(self) -> dict[str, Any]:
         """Return sanitized system metadata for manifest.json."""

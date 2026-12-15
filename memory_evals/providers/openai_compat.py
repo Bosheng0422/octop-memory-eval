@@ -103,15 +103,16 @@ class MeteredOpenAICompatClient:
         url = f"{self._base_url}/chat/completions"
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json"}
-        if self._api_key:
-            headers["Authorization"] = f"Bearer {self._api_key}"
 
         self.last_usage = None
+        self.last_finish_reason = None
         last_error: LLMClientError | None = None
         for attempt in range(1 + self._max_retries):
             if attempt > 0 and self._backoff > 0:
                 time.sleep(self._backoff * (2 ** (attempt - 1)))
             req = request.Request(url, data=data, headers=headers, method="POST")
+            if self._api_key:
+                req.add_unredirected_header("Authorization", f"Bearer {self._api_key}")
             self.calls += 1
             try:
                 with request.urlopen(req, timeout=self._timeout) as resp:
@@ -163,11 +164,18 @@ class MeteredOpenAICompatClient:
                 f"OpenAICompatClient: non-JSON response: {payload_bytes[:300]!r}"
             ) from exc
         try:
-            content = payload["choices"][0]["message"]["content"]
+            choice = payload["choices"][0]
+            self.last_finish_reason = (
+                choice.get("finish_reason") if isinstance(choice, dict) else None
+            )
+            self.last_usage = normalize_usage(payload.get("usage"))
+            content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMClientError(
                 f"OpenAICompatClient: unexpected response shape: {payload!r}"
             ) from exc
+        # Match OpenAICompatClient: return content to Octop's parser. The
+        # observer records length independently, even on a successful retry.
         if not isinstance(content, str):
             raise LLMClientError(
                 f"OpenAICompatClient: message.content is not a string: {content!r}"
@@ -176,4 +184,4 @@ class MeteredOpenAICompatClient:
             raise LLMClientError(
                 "OpenAICompatClient returned authentication material in a completion"
             )
-        return content, normalize_usage(payload.get("usage"))
+        return content, self.last_usage

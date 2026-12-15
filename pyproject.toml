@@ -19,6 +19,7 @@ namespaces = false
 
 [tool.setuptools.package-data]
 "memory_evals.halumem" = ["viewer/*"]
+"memory_evals.dashboard" = ["static/*"]
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}

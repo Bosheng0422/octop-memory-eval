@@ -15,6 +15,15 @@ from scripts import prepare_personamem as pm
 
 
 class EnvironmentTests(unittest.TestCase):
+    def test_doctor_rejects_stale_install_even_if_pip_metadata_agrees(self):
+        with (
+            patch.object(doctor, "distribution") as installed,
+            self.assertRaisesRegex(SystemExit, "requirements.txt.*make setup"),
+        ):
+            installed.return_value.version = "0.0.0"
+            installed.return_value.locate_file.return_value = octop_memory.__file__
+            doctor.check_memory()
+
     def test_wheel_does_not_inherit_eval_repository_commit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

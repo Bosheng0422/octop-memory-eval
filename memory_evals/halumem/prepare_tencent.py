@@ -40,6 +40,8 @@ def tencent_config(source_config, model="hy4-flash"):
         "extraction_budget",
     )
     result = {key: source_config[key] for key in fixed}
+    if "native_defaults" in source_config:
+        result["native_defaults"] = source_config["native_defaults"]
     result.update(provider=PROVIDER, model_digests={})
     for role in ("extractor", "reader", "judge"):
         result[role] = model

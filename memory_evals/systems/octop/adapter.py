@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import gzip
+import shutil
 import subprocess
 from dataclasses import asdict
 from importlib.metadata import version
@@ -14,7 +16,7 @@ import octop_memory
 
 from memory_evals.core.system import IngestResult, MemorySystem, SearchHit, SearchResult
 from memory_evals.providers.metering import MeteredLLMClient
-from memory_evals.systems.octop.ingest import EXTRACTION_BUDGET
+from memory_evals.systems.octop.defaults import native_defaults, recall_limit
 from memory_evals.systems.octop.trace import ReplayMemory
 
 from .snapshot import save_checkpoint
@@ -53,7 +55,7 @@ class OctopMemorySystem(MemorySystem):
         *,
         work_dir: Path | None = None,
         recall_mode: str = "recall",
-        search_corpus: str = "all",
+        search_corpus: str | None = None,
         namespace: str = "eval",
     ) -> None:
         if recall_mode not in {"recall", "search"}:
@@ -89,12 +91,22 @@ class OctopMemorySystem(MemorySystem):
             self._temp_dir = None
 
     def reset(self, unit_id: str) -> None:
+        self._open_unit()
+
+    def restore(self, unit_id: str, checkpoint: Path, trace: dict) -> None:
+        self._open_unit(checkpoint)
+        self._require_user().verify_boundary(trace)
+
+    def _open_unit(self, checkpoint: Path | None = None) -> None:
         self._close_user()
         root = self._root_dir()
         db_path = root / f"unit-{self._unit_index}.sqlite"
         self._unit_index += 1
         if db_path.exists():
             db_path.unlink()
+        if checkpoint is not None:
+            with gzip.open(checkpoint, "rb") as src, db_path.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
         user = ReplayMemory(db_path, self.client, namespace=self.namespace)
         user.__enter__()
         self._user = user
@@ -115,7 +127,7 @@ class OctopMemorySystem(MemorySystem):
         self,
         query: str,
         *,
-        k: int = 5,
+        k: int | None = None,
         thread_id: str | None = None,
         as_of: str | None = None,
     ) -> SearchResult:
@@ -124,7 +136,10 @@ class OctopMemorySystem(MemorySystem):
         start = perf_counter()
         if self.recall_mode == "recall":
             result = user.service.recall(
-                query, thread_id=thread, session_id=thread, limit=k
+                query,
+                thread_id=thread,
+                session_id=thread,
+                **({} if k is None else {"limit": k}),
             )
             elapsed = round((perf_counter() - start) * 1000, 3)
             hits = [
@@ -142,7 +157,10 @@ class OctopMemorySystem(MemorySystem):
             )
 
         payload = user.service.search(
-            query, max_results=k, corpus=self.search_corpus, thread_id=thread
+            query,
+            thread_id=thread,
+            **({} if k is None else {"max_results": k}),
+            **({} if self.search_corpus is None else {"corpus": self.search_corpus}),
         )
         elapsed = round((perf_counter() - start) * 1000, 3)
         raw_hits = payload.get("hits", [])
@@ -194,19 +212,25 @@ class OctopMemorySystem(MemorySystem):
             if hasattr(type(inner), "call_llm")
             else None
         )
+        defaults = native_defaults()
         info: dict[str, Any] = {
             "name": self.name,
             "octop_memory": version("octop-memory"),
             "octop_memory_commit": _detect_octop_commit(),
             "recall_mode": self.recall_mode,
             "backend": "sqlite",
-            "extraction_budget": EXTRACTION_BUDGET,
+            "namespace": self.namespace,
+            "extraction_budget": defaults["extraction_budget"],
+            "native_defaults": defaults,
+            "default_k": recall_limit(self.recall_mode),
             "extractor": getattr(self.client, "model", None),
             "decoder": type(inner).__name__,
             "endpoint_id": endpoint_id,
         }
         if self.recall_mode == "search":
-            info["search_corpus"] = self.search_corpus
+            info["search_corpus"] = (
+                self.search_corpus or defaults["recall"]["default_corpus"]
+            )
         return info
 
     def usage_summary(self) -> dict[str, Any] | None:

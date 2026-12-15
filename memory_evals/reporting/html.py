@@ -62,6 +62,12 @@ def compare(paths, path):
     for folder in paths:
         r = json.loads((Path(folder) / "summary.json").read_text())
         run = r["run"]
+        extraction = run.get("extraction", {})
+        attempts = extraction.get("attempted", 0)
+
+        def frequency(key):
+            return f"{extraction[key]}/{attempts}" if attempts else "—"
+
         rows.append(
             [
                 run["dataset"],
@@ -69,7 +75,12 @@ def compare(paths, path):
                 run["extractor"],
                 r.get("judge") or "—",
                 r["unit"],
-                run["k"],
+                run["k"] or "—",
+                run.get("octop_memory") or "—",
+                (run.get("extraction_budget") or {}).get("max_tokens", "—"),
+                frequency("failed"),
+                frequency("truncated"),
+                frequency("parse_errors"),
                 ratio(r["storage"]["candidate_coverage"]),
                 ratio(r["storage"]["atom_coverage"]),
                 ratio(r["recall"]["hit_at_k"]),
@@ -85,6 +96,11 @@ def compare(paths, path):
             "裁判",
             "标注",
             "K",
+            "库版本",
+            "提炼上限",
+            "候选失败 / 提炼场次",
+            "截断 / 提炼场次",
+            "解析异常 / 提炼场次",
             "候选",
             "有效记忆",
             "Hit@K",

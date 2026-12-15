@@ -24,11 +24,11 @@ TOKENHUB_BASE_URL = f"https://{_HOST}/v1"
 DEFAULT_TENCENT_MODEL = "hy4-flash"
 
 
-def _connection():
+def _connection(timeout=180):
     proxies = getproxies_environment()
     proxy_url = proxies.get("https") or proxies.get("all")
     if not proxy_url or proxy_bypass_environment(f"{_HOST}:443", proxies):
-        return http.client.HTTPSConnection(_HOST, timeout=180)
+        return http.client.HTTPSConnection(_HOST, timeout=timeout)
 
     proxy = urlsplit(proxy_url if "://" in proxy_url else "http://" + proxy_url)
     if proxy.scheme != "http":
@@ -53,7 +53,7 @@ def _connection():
     conn = http.client.HTTPSConnection(
         proxy.hostname,
         proxy.port or 80,
-        timeout=180,
+        timeout=timeout,
         context=ssl.create_default_context(),
     )
     conn.set_tunnel(_HOST, 443, headers=connect_headers)
@@ -63,7 +63,15 @@ def _connection():
 class TencentTokenHubClient:
     """A synchronous LLMClient with a fixed HTTPS origin and one attempt per call."""
 
-    def __init__(self, model=DEFAULT_TENCENT_MODEL, *, api_key=None, json_schema=None):
+    def __init__(
+        self,
+        model=DEFAULT_TENCENT_MODEL,
+        *,
+        api_key=None,
+        json_schema=None,
+        timeout_seconds=180,
+        native=False,
+    ):
         key = os.environ.get("TOKENHUB_API_KEY", "") if api_key is None else api_key
         key = key.strip()
         if not key:
@@ -77,6 +85,8 @@ class TencentTokenHubClient:
                 "TOKENHUB_API_KEY contains an invalid header character"
             )
         self._api_key = key
+        self.timeout_seconds = timeout_seconds
+        self.native = native
         self.model = model
         self.json_schema = json_schema
         self.calls = 0
@@ -88,7 +98,7 @@ class TencentTokenHubClient:
         conn = None
         method = "GET" if payload is None else "POST"
         try:
-            conn = _connection()
+            conn = _connection(self.timeout_seconds)
             conn.request(
                 method,
                 path,
@@ -163,7 +173,12 @@ class TencentTokenHubClient:
             "max_tokens": 4096 if max_tokens is None else max_tokens,
             "stream": False,
         }
-        if self.model in ("hy4-flash", "hy4", "hy4-preview", "hy3"):
+        if self.native:
+            if temperature is None:
+                del payload["temperature"]
+            if max_tokens is None:
+                del payload["max_tokens"]
+        elif self.model in ("hy4-flash", "hy4", "hy4-preview", "hy3"):
             payload["thinking"] = {"type": "disabled"}
         if response_format == "json":
             payload["response_format"] = (
@@ -179,6 +194,7 @@ class TencentTokenHubClient:
 
         self.calls += 1
         self.last_usage = None
+        self.last_finish_reason = None
         result = self._request("/v1/chat/completions", payload)
         self.last_usage = normalize_usage(result.get("usage"))
         try:
@@ -187,6 +203,7 @@ class TencentTokenHubClient:
             content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError):
             raise LLMClientError("TokenHub returned an invalid completion") from None
+        self.last_finish_reason = reason
         if reason == "length":
             raise LLMClientError("TokenHub completion reached the output token limit")
         if reason != "stop" or not isinstance(content, str) or not content.strip():

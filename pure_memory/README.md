@@ -14,11 +14,11 @@
 .venv/bin/python -m pure_memory report runs/timl-first runs/timl-k3 --out reports/timl.html
 ```
 
-run 默认使用本机 Ollama 的 qwen3:4b。准备目录按完整单元回放，省略 --users 会处理该准备目录的全部单元，长历史可能消耗大量时间和模型额度。临时 SQLite 按单元隔离。--checkpoints 为每个有题的历史边界创建独立 SQLite 备份，长跑时注意磁盘空间。recall 从校验通过的备份副本查询，不调用提炼模型。--replay-only 只回放并召回；score 读取已有 replay.jsonl，更新同目录的 scores.jsonl 和 summary.json。需要保留多套判分时使用独立目录。新建运行和报告不会覆盖同名输出。
+run 默认使用本机 Ollama 的 qwen3:4b。准备目录按完整单元回放，省略 --users 会处理该准备目录的全部单元，长历史可能消耗大量时间和模型额度。临时 SQLite 按单元隔离。`--checkpoints` 保存每场提问前的 SQLite 备份及单元内相邻会话之间的恢复点，长跑时注意磁盘空间。用 `--resume-from runs/原运行 --from-session 8 --replay-only --out runs/新运行` 从 S08 续跑，详见[按会话续跑](../README.md#从指定会话续跑)。recall 从校验通过的备份副本查询，不调用提炼模型。--replay-only 只回放并召回；score 读取已有 replay.jsonl，更新同目录的 scores.jsonl 和 summary.json。需要保留多套判分时使用独立目录。新建运行和报告不会覆盖同名输出。
 
 ## 重新准备
 
-Python 3.12。基础依赖见根目录 requirements.txt，读取 Parquet 另装 requirements-data.txt。已在 octop-memory 1.0.7 上验证。`check` 和 `prepare` 默认从 `datasets/raw/` 读取 `user/`、`experience/` 下的上游仓库和 `data/` 下的 Hugging Face 语料。其他位置可用 `--root` 指定。每套数据的加载函数在[注册表](../memory_evals/datasets/catalog.py)中指定。原始文件路径见[各数据集适配器](../memory_evals/datasets/)。可选 manifest.json 提供源仓库提交号。准备结果单独记录 SHA-256。准备、检查和读取已准备的文件不会调用模型。
+Python 3.12。基础依赖见根目录 requirements.txt，读取 Parquet 另装 requirements-data.txt。与主入口共用 `octop-memory==1.0.8`，可在仓库根目录执行 `make doctor` 核对版本。`check` 和 `prepare` 默认从 `datasets/raw/` 读取 `user/`、`experience/` 下的上游仓库和 `data/` 下的 Hugging Face 语料。其他位置可用 `--root` 指定。每套数据的加载函数在[注册表](../memory_evals/datasets/catalog.py)中指定。原始文件路径见[各数据集适配器](../memory_evals/datasets/)。可选 manifest.json 提供源仓库提交号。准备结果单独记录 SHA-256。准备、检查和读取已准备的文件不会调用模型。
 
 ```sh
 .venv/bin/python -m pure_memory check --out runs/audit-new

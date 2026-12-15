@@ -160,6 +160,19 @@ def _coerce_bool(value: Any) -> bool:
     return bool(value)
 
 
+def openai_transport_defaults():
+    # Only import the optional dependency when using the Octop extractor.
+    from inspect import signature
+
+    from octop_memory.ports.llm import OpenAICompatClient
+
+    params = signature(OpenAICompatClient).parameters
+    return {
+        key: params[key].default
+        for key in ("timeout_seconds", "max_retries", "retry_backoff_seconds")
+    }
+
+
 def resolve_model_spec(
     role: str,
     *,
@@ -206,6 +219,9 @@ def resolve_model_spec(
     elif provider == "tencent-tokenhub":
         default_key_env = "TOKENHUB_API_KEY"
 
+    timeout = 120.0
+    if role == "extractor" and provider == "openai-compat":
+        timeout = openai_transport_defaults()["timeout_seconds"]
     constrain_raw = pick("constrain_ids", False)
     return ModelSpec(
         role=role,
@@ -215,9 +231,10 @@ def resolve_model_spec(
         api_key_env=pick("api_key_env", default_key_env),
         credential_file=pick("credential_file"),
         model_heavy=pick("model_heavy"),
-        temperature=_coerce_float(pick("temperature")),
-        max_tokens=_coerce_int(pick("max_tokens")),
-        timeout_seconds=float(pick("timeout_seconds", 120.0)),
+        # Extraction parameters are owned by the installed memory library.
+        temperature=None if role == "extractor" else _coerce_float(pick("temperature")),
+        max_tokens=None if role == "extractor" else _coerce_int(pick("max_tokens")),
+        timeout_seconds=float(pick("timeout_seconds", timeout)),
         constrain_ids=_coerce_bool(constrain_raw),
         input_price_per_1m=float(pick("input_price_per_1m", 0.0)),
         output_price_per_1m=float(pick("output_price_per_1m", 0.0)),

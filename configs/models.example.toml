@@ -9,7 +9,7 @@
 provider = "ollama"
 model = "qwen3:4b"
 constrain_ids = false
-temperature = 0.0
+# 提炼的 temperature、max_tokens 由 octop-memory 决定。
 
 [reader]
 provider = "ollama"
@@ -31,7 +31,6 @@ temperature = 0.0
 # model = "gpt-4o-mini"
 # model_heavy = "gpt-4o"
 # api_key_env = "EVAL_EXTRACTOR_API_KEY"
-# temperature = 0.0
 # input_price_per_1m = 0.15
 # output_price_per_1m = 0.60
 #

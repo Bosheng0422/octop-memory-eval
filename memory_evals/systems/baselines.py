@@ -63,7 +63,7 @@ class NoMemorySystem(MemorySystem):
         self,
         query: str,
         *,
-        k: int = 5,
+        k: int | None = None,
         thread_id: str | None = None,
         as_of: str | None = None,
     ) -> SearchResult:
@@ -104,7 +104,7 @@ class FullContextSystem(MemorySystem):
         self,
         query: str,
         *,
-        k: int = 5,
+        k: int | None = None,
         thread_id: str | None = None,
         as_of: str | None = None,
     ) -> SearchResult:
