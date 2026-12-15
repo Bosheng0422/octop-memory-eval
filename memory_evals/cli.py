@@ -1,0 +1,230 @@
+"""Prepare benchmark inputs, replay memory systems and grade saved traces."""
+
+import argparse
+import json
+from pathlib import Path
+
+from memory_evals.datasets.catalog import PROFILES
+from memory_evals.datasets.check import check
+from memory_evals.datasets.prepare import prepare
+from memory_evals.evaluators.scoring import score
+from memory_evals.providers.config import (
+    PROVIDERS,
+    load_model_config,
+    resolve_model_spec,
+)
+from memory_evals.reporting.html import compare, inventory
+from memory_evals.runner.recall import recall_again
+from memory_evals.runner.replay import replay
+from memory_evals.systems.registry import create_system, list_systems
+
+
+def positive(value):
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return n
+
+
+def _role_overrides(args, role):
+    data = {
+        "model": getattr(args, role, None),
+        "provider": getattr(args, f"{role}_provider", None),
+        "base_url": getattr(args, f"{role}_base_url", None),
+        "api_key_env": getattr(args, f"{role}_api_key_env", None),
+        "credential_file": getattr(args, f"{role}_credential_file", None),
+    }
+    if role == "extractor":
+        data["model_heavy"] = getattr(args, "extractor_heavy", None)
+        if getattr(args, "constrain_ids", False):
+            data["constrain_ids"] = True
+    return {k: v for k, v in data.items() if v is not None}
+
+
+def _add_role_args(parser, role, *, with_extractor_opts=False):
+    parser.add_argument(f"--{role}", default=None)
+    parser.add_argument(f"--{role}-provider", choices=list(PROVIDERS), default=None)
+    parser.add_argument(f"--{role}-base-url", default=None)
+    parser.add_argument(f"--{role}-api-key-env", default=None)
+    parser.add_argument(f"--{role}-credential-file", default=None)
+    if with_extractor_opts:
+        parser.add_argument("--extractor-heavy", default=None)
+        parser.add_argument("--constrain-ids", action="store_true")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser(
+        "list", help="List dataset scopes, evidence types and prerequisites"
+    )
+    check_cmd = commands.add_parser(
+        "check", help="Scan selected source splits without calling models"
+    )
+    check_cmd.add_argument("--root", type=Path, required=True)
+    prep = commands.add_parser(
+        "prepare",
+        help="Validate and export isolated benchmark units without calling models",
+    )
+    prep.add_argument("dataset", nargs="?", choices=["all", *PROFILES], default="all")
+    prep.add_argument("--root", type=Path, required=True)
+    count = prep.add_mutually_exclusive_group()
+    count.add_argument("--limit", type=positive, default=1)
+    count.add_argument(
+        "--full",
+        action="store_true",
+        help="All units of the selected subset; may require substantial space",
+    )
+    run = commands.add_parser(
+        "run", help="Replay and score cases, or a raw HaluMem/LoCoMo prefix"
+    )
+    run.add_argument("dataset", choices=list(PROFILES))
+    run.add_argument(
+        "--data",
+        type=Path,
+        required=True,
+        help="Prepared dataset directory or original HaluMem/LoCoMo file",
+    )
+    run.add_argument("--system", choices=list(list_systems()), default="octop")
+    run.add_argument("--recall-mode", choices=["recall", "search"], default="recall")
+    run.add_argument("--max-context-chars", type=positive, default=None)
+    _add_role_args(run, "extractor", with_extractor_opts=True)
+    _add_role_args(run, "reader")
+    run.add_argument("--users", type=positive)
+    run.add_argument(
+        "--sessions",
+        type=positive,
+        help="Only for raw files; prepared inputs preserve their cutoffs",
+    )
+    run.add_argument(
+        "--checkpoints",
+        action="store_true",
+        help="Save SQLite backups before each question group",
+    )
+    run.add_argument("--replay-only", action="store_true")
+    again = commands.add_parser(
+        "recall", help="Query immutable checkpoints, no extraction"
+    )
+    again.add_argument("--source", type=Path, required=True)
+    for sub in (run, again):
+        sub.add_argument("--k", type=positive, default=5)
+    rescore = commands.add_parser("score", help="Grade an existing replay")
+    for sub in (run, rescore):
+        sub.add_argument(
+            "--model-config",
+            type=Path,
+            default=None,
+            help="TOML or JSON file defining [extractor], [reader], and [judge]",
+        )
+        _add_role_args(sub, "judge")
+        sub.add_argument(
+            "--offline-score",
+            action="store_true",
+            help="Only provenance metrics, skip semantic support",
+        )
+    report = commands.add_parser("report")
+    report.add_argument("runs", type=Path, nargs="+")
+    for sub in (check_cmd, prep, run, again, rescore, report):
+        sub.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    if args.command == "list":
+        for name, profile in PROFILES.items():
+            print(
+                name,
+                profile.mode,
+                profile.subset,
+                profile.boundary,
+                profile.note,
+                sep=" | ",
+            )
+        return
+    if args.command == "check":
+        return check(args.root, args.out)
+    if args.command == "prepare":
+        index = prepare(
+            args.root,
+            args.out,
+            PROFILES if args.dataset == "all" else [args.dataset],
+            None if args.full else args.limit,
+        )
+        inventory(index, args.out / "index.html")
+        return
+    if args.command == "report":
+        return compare(args.runs, args.out)
+    if args.command == "recall":
+        from memory_evals.systems.octop.snapshot import query_checkpoint
+
+        return recall_again(args.source, args.out, args.k, query_checkpoint)
+
+    file_config = load_model_config(args.model_config) if args.model_config else None
+    judge_spec = resolve_model_spec(
+        "judge",
+        overrides=_role_overrides(args, "judge"),
+        file_config=file_config,
+    )
+    if args.command == "run":
+        profile = PROFILES[args.dataset]
+        if profile.mode == "task":
+            parser.error(profile.note)
+        if (
+            args.offline_score
+            and not args.replay_only
+            and profile.mode in {"fact", "context"}
+        ):
+            parser.error(
+                "This dataset requires semantic judging. Choose --replay-only to postpone scoring."
+            )
+        extractor_spec = resolve_model_spec(
+            "extractor",
+            overrides=_role_overrides(args, "extractor"),
+            file_config=file_config,
+        )
+        reader_spec = resolve_model_spec(
+            "reader",
+            overrides=_role_overrides(args, "reader"),
+            file_config=file_config,
+        )
+        extractor_client = None
+        if args.system == "octop":
+            from memory_evals.providers.factory import build_client
+
+            extractor_client = build_client(extractor_spec)
+        system = create_system(
+            args.system,
+            extractor=extractor_client,
+            recall_mode=args.recall_mode,
+            max_chars=args.max_context_chars,
+        )
+        prepared = args.data.is_dir()
+        replay(
+            args.dataset,
+            args.data,
+            args.out,
+            system,
+            limit_users=args.users if prepared else args.users or 1,
+            limit_sessions=args.sessions if prepared else args.sessions or 1,
+            k=args.k,
+            checkpoints=args.checkpoints,
+            models={
+                "extractor": extractor_spec if args.system == "octop" else None,
+                "reader": reader_spec,
+                "judge": None
+                if (args.replay_only or args.offline_score)
+                else judge_spec,
+            },
+        )
+        if args.replay_only:
+            return
+    print(
+        json.dumps(
+            score(
+                args.out,
+                judge_spec.model,
+                judge_spec.provider,
+                offline=args.offline_score,
+                judge_spec=judge_spec,
+            ),
+            ensure_ascii=False,
+            indent=2,
+        )
+    )

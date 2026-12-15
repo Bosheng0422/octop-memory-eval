@@ -1,10 +1,10 @@
 # Octop Memory 组件评测
 
-在评测仓库根目录执行。准备、回放、判分和报告彼此独立。数据目录不入 Git。模型只参与提炼或语义裁判，没有生成用户答案，也没有执行外部任务。结果用于 Octop 组件诊断，不等同于上游榜单分数。
+在评测仓库根目录执行。`python -m pure_memory` 和 `python -m memory_evals` 共用 [CLI 实现](../memory_evals/cli.py)。准备、回放、判分和报告彼此独立。数据目录不入 Git。模型只参与提炼或语义裁判，没有生成用户答案，也没有执行外部任务。结果用于 Octop 组件诊断，不等同于上游榜单分数。
 
-## 本机已有材料
+## 使用已准备的数据
 
-打开 `runs/prepared/index.html` 查看本机 17 套所选子集、单元数与边界。逐套文件在 `runs/prepared/<dataset>/`。每个目录含 manifest.json 和 cases.jsonl 或 tasks.jsonl。长轨迹另有共享 history.jsonl。原始数据依旧留在外部，不重复提交。仅有任务的集合要在对应环境收集历史后才能评测记忆。
+准备完成后，打开输出目录中的 `index.html` 查看子集、单元数与边界。以下示例假定已将数据准备到 `runs/prepared/`。逐套文件在 `runs/prepared/<dataset>/`。每个目录含 manifest.json 和 cases.jsonl 或 tasks.jsonl。长轨迹另有共享 history.jsonl。原始数据依旧留在外部，不重复提交。仅有任务的集合要在对应环境收集历史后才能评测记忆。
 
 ```sh
 .venv/bin/python -m pure_memory list
@@ -18,7 +18,7 @@ run 默认使用本机 Ollama 的 qwen3:4b。准备目录按完整单元回放�
 
 ## 重新准备
 
-Python 3.12。基础依赖见根目录 requirements.txt，读取 Parquet 另装 requirements-data.txt。已在 octop-memory 1.0.7 上验证。下面的 DATA_ROOT 是已经下载的语料根目录，包含 user/、experience/ 上游检出文件与 data/ 下的 Hugging Face 语料。实际相对文件名见 [用户适配器](../datasets/user.py) 和 [经验适配器](../datasets/experience.py)。可选 manifest.json 提供源仓库提交号。准备结果单独记录 SHA-256。准备、检查和读取已准备的文件不会调用模型。
+Python 3.12。基础依赖见根目录 requirements.txt，读取 Parquet 另装 requirements-data.txt。已在 octop-memory 1.0.7 上验证。下面的 DATA_ROOT 是已经下载的语料根目录，包含 user/、experience/ 上游检出文件与 data/ 下的 Hugging Face 语料。每套数据的加载函数在[注册表](../memory_evals/datasets/catalog.py)中指定。原始文件路径见[各数据集适配器](../memory_evals/datasets/)。可选 manifest.json 提供源仓库提交号。准备结果单独记录 SHA-256。准备、检查和读取已准备的文件不会调用模型。
 
 ```sh
 .venv/bin/python -m pure_memory check --root "$DATA_ROOT" --out runs/audit-new
@@ -55,16 +55,16 @@ check 扫描所选子集的全部结构和引用。prepare 默认每个来源或
 
 ## 代码与输出
 
-- [注册表](../datasets/catalog.py) 将各适配器映射到 fact、turn、session、context、trace 或 task。新增数据集在这里声明提问边界、模式和范围。
-- [回放](../runner/replay.py) 每场只把 dialogue 传给 [UserMemory.ingest](../session_memory.py)。[写入观察](../runner/ingest.py) 捕获晋升前的候选，保留真正写入的 ID。trace.candidates_pending 是写入时的快照，trace.candidates 是晋升处理后的快照。旧记录缺少前者时使用后者。trace.atoms 是当场变更，trace.decisions 存决策，trace.raw 存捕获结果。
+- [注册表](../memory_evals/datasets/catalog.py) 将各适配器映射到 fact、turn、session、context、trace 或 task。新增数据集在这里声明提问边界、模式和范围。
+- [回放](../memory_evals/runner/replay.py) 每场只把 dialogue 传给 [UserMemory.ingest](../memory_evals/systems/octop/ingest.py)。[写入观察](../memory_evals/systems/octop/trace.py) 捕获晋升前的候选，保留真正写入的 ID。trace.candidates_pending 是写入时的快照，trace.candidates 是晋升处理后的快照。旧记录缺少前者时使用后者。trace.atoms 是当场变更，trace.decisions 存决策，trace.raw 存捕获结果。
 - 每题使用独立 probe 线程，实际 snippets 和 rendered 保存在 replay.jsonl。检查点在查询前保存，后续场次无法影响历史问题。
-- [判分](../evaluators/scoring.py) 按单元还原各场有效 Atom。HaluMem 需要根目录 README 中的上游检出或 HALUMEM_REPO，使用上游 0/1/2 完整性提示词，长列表分批取最高分。来源指标只表示追溯到相应轮次或会话。语义充分性独立判断，肯定判定需引用实际上下文，去除回显查询的页脚。
-- [指标](../metrics/coverage.py) 按题内证据去重计算覆盖率。Hit@K 要求命中任一证据，all_evidence 要求全部命中。缺少正证据的题不进入该分母，空召回仍计入，部分覆盖、无效判分单列。分母为空返回 null。--offline-score 跳过语义判分，适用于 turn、session 和 trace，提炼仍需要模型。
-- [报告](../runner/report.py) 汇总独立运行，读取 summary.json。各数据集指标单位不同，不能将不同分母的成绩平均成官方总分。
+- [判分](../memory_evals/evaluators/scoring.py) 按单元还原各场有效 Atom。HaluMem 需要[专项指南](../docs/halumem.md#在新环境运行)中的上游检出或 HALUMEM_REPO，使用上游 0/1/2 完整性提示词，长列表分批取最高分。来源指标只表示追溯到相应轮次或会话。语义充分性独立判断，肯定判定需引用实际上下文，去除回显查询的页脚。
+- [指标](../memory_evals/metrics/coverage.py) 按题内证据去重计算覆盖率。Hit@K 要求命中任一证据，all_evidence 要求全部命中。缺少正证据的题不进入该分母，空召回仍计入，部分覆盖、无效判分单列。分母为空返回 null。--offline-score 跳过语义判分，适用于 turn、session 和 trace，提炼仍需要模型。
+- [报告](../memory_evals/reporting/html.py) 汇总独立运行，读取 summary.json。各数据集指标单位不同，不能将不同分母的成绩平均成官方总分。
 
 ## 模型与兼容入口
 
-[模型工厂](../providers/clients.py) 支持按角色（`extractor` / `reader` / `judge`）分别参数化配置，默认使用本机 Ollama（`qwen3:4b`）。优先级为 **CLI 参数 > `--model-config` 配置文件（TOML/JSON，示例见 [configs/models.example.toml](../configs/models.example.toml)） > 环境变量（`EVAL_<ROLE>_*`） > 默认值**。
+[模型工厂](../memory_evals/providers/factory.py) 支持按角色（`extractor` / `reader` / `judge`）分别参数化配置，默认使用本机 Ollama（`qwen3:4b`）。优先级为 **CLI 参数 > `--model-config` 配置文件（TOML/JSON，示例见 [configs/models.example.toml](../configs/models.example.toml)） > 环境变量（`EVAL_<ROLE>_*`） > 默认值**。
 
 支持四类 provider：`ollama`、`openai-compat`、`tencent-tokenhub`、`noop`。常用环境变量：`EVAL_<ROLE>_PROVIDER`、`EVAL_<ROLE>_MODEL`、`EVAL_<ROLE>_MODEL_HEAVY`、`EVAL_<ROLE>_BASE_URL`、`EVAL_<ROLE>_API_KEY`（或自定义 `EVAL_<ROLE>_API_KEY_ENV`、`EVAL_<ROLE>_CREDENTIAL_FILE`）、`EVAL_<ROLE>_INPUT_PRICE_PER_1M` / `OUTPUT_PRICE_PER_1M`。`--constrain-ids` 仅适用本机 Ollama。`BASE_URL` 传 API 根路径（如以 `/v1` 结尾），远程服务必须使用 HTTPS，密钥只通过环境变量或只读凭证文件提供，不会写入报告或 `manifest.json`。
 
@@ -74,6 +74,8 @@ check 扫描所选子集的全部结构和引用。prepare 默认每个来源或
 .venv/bin/python -m pure_memory run locomo --data runs/prepared/locomo --users 1 --system no-memory --offline-score --out runs/locomo-nomem
 .venv/bin/python -m pure_memory run locomo --data runs/prepared/locomo --users 1 --model-config configs/models.example.toml --extractor-provider openai-compat --extractor gpt-4o-mini --judge-provider tencent-tokenhub --judge hy4-flash --out runs/locomo-custom
 ```
+
+[Ollama 客户端](../memory_evals/providers/ollama.py) 默认关闭 `--constrain-ids`。启用后，`ConstrainedOllama` 在生成候选记忆时约束 JSON 结构，并把引用 ID 限制在本批对话中。它不读取答案，也不保证引用语义正确。比较两轮结果前，请核对 `manifest.json` 中的 `decoder` 和提炼模型配置。通用流程只登记 Reader 配置，真正生成答案的流程见 [HaluMem 专项指南](../docs/halumem.md)。
 
 原始文件的 HaluMem 和 LoCoMo 入口保留，默认首个用户首场。--sessions 仅用于这两种原始文件。准备后的数据使用各自的评测边界。
 

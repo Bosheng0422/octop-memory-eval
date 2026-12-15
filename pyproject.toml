@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "octop-memory-evals"
+version = "0+local"
+description = "Offline replay and evaluation tools for Octop Memory"
+readme = "README.md"
+requires-python = ">=3.12"
+dynamic = ["dependencies", "optional-dependencies"]
+
+[project.scripts]
+memory-evals = "memory_evals.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["memory_evals", "memory_evals.*", "pure_memory"]
+namespaces = false
+
+[tool.setuptools.package-data]
+"memory_evals.halumem" = ["viewer/*"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+optional-dependencies.data = {file = ["requirements-data.txt"]}
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+extend-select = ["I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["memory_evals", "pure_memory", "tests"]

@@ -16,3 +16,6 @@ __pycache__/
 reports/
 runs/*
 !runs/.gitignore
+build/
+dist/
+*.egg-info/
