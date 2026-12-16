@@ -170,7 +170,7 @@ function selectBenchmark(group, target = "", keepBase = false) {
 }
 
 function matrixHTML() {
-  const versions = [...new Set([state.version, ...bench.rows.map((r) => r.version).filter(Boolean)])].sort(
+  const versions = [...new Set([...state.engines.installed.map((e) => e.version), ...bench.rows.map((r) => r.version).filter(Boolean)])].sort(
     (a, b) => b.localeCompare(a, "en", { numeric: true }),
   );
   if (bench.rows.some((r) => !r.version)) versions.push(null);
@@ -191,7 +191,7 @@ function matrixHTML() {
             rs.find((r) => r.eligible) ||
             rs.find((r) => r.score != null) ||
             rs[0];
-          if (!r) return `<td class="bm-missing">${v === state.version ? "待评测" : "—"}</td>`;
+          if (!r) return `<td class="bm-missing">${installedEngine(v) ? "待评测" : "—"}</td>`;
           const entry = benchMetrics.find((m) => m[0] === bench.metric);
           const value = entry ? r.stats[bench.metric] : r.score;
           const shade = value == null ? "bm-neutral" : "bm-scored";
@@ -254,7 +254,7 @@ function matrixHTML() {
        "固定基准",
        ...versions.map((v) =>
          v
-           ? "v" + esc(v) + (v === state.version ? ' <span class="bm-installed">当前</span>' : "")
+           ? "v" + esc(v) + (v === defaultVersion() ? ' <span class="bm-installed">默认</span>' : "")
            : "版本未知",
        ),
      ],
@@ -275,16 +275,16 @@ function drawBenchmarks() {
     (canLaunch
       ? btn("new", icon("plus", 16) + "新建评测", "primary", `data-key="${esc(key)}"`)
       : createBtn());
-  const n = new Set(bench.rows.filter((r) => r.version === state.version && r.eligible).map((r) => r.group))
+  const n = new Set(bench.rows.filter((r) => r.version === defaultVersion() && r.eligible).map((r) => r.group))
     .size;
   const pins = bench.rows.filter((r) => r.pinned);
   const covered = pins.filter((p) =>
-    bench.rows.some((r) => r.eligible && r.version === state.version && r.protocol === p.protocol),
+    bench.rows.some((r) => r.eligible && r.version === defaultVersion() && r.protocol === p.protocol),
   ).length;
   el.innerHTML =
     head("版本观测", buttons) +
-    `<div class="bm-intro"><span>${icon("chip", 16)}octop-memory <b>v${esc(state.version)}</b></span>
-      <span>当前版本已完成 <b>${n}</b> 项</span><span>共 <b>${bench.rows.length}</b> 次运行</span>
+    `<div class="bm-intro"><span>${icon("chip", 16)}默认 octop-memory <b>v${esc(defaultVersion())}</b></span>
+      <span>默认版本已完成 <b>${n}</b> 项</span><span>共 <b>${bench.rows.length}</b> 次运行</span>
       <span>${pins.length ? `同配置覆盖 <b>${covered} / ${pins.length}</b>` : "尚未固定基准"}</span></div>
       ${matrixHTML()}
       <section id="bm-focus" class="panel bm-focus">
@@ -568,7 +568,7 @@ function repeatBenchmark(r) {
   if (!r.can_repeat || !canRun(d) || r.source !== d.sha256 || r.history_source !== d.history_sha256 || r.units > d.units)
     return toast("本地数据与原运行不一致，请先核对数据集。", true);
   const mode = r.reasoning || "inherit";
-  if (mode !== "inherit" && !state.models.extractor.reasoning_modes?.includes(mode))
+  if (mode !== "inherit" && !installedEngine().reasoning_modes?.includes(mode))
     return toast("当前提炼模型不支持基准的推理模式，请先核对模型配置。", true);
   openNew(r.dataset, mode);
   $("#limit").value = r.units;
@@ -579,7 +579,7 @@ function repeatBenchmark(r) {
   updateWorkerHelp();
   $("#scope").insertAdjacentHTML(
     "beforebegin",
-    `<div class="note">已沿用基准的范围、运行方式和 Top K 策略。${r.reasoning ? `已预填推理模式「${esc(reasoningLabel(mode, state.models.extractor.reasoning_modes))}」。` : ""}基准提炼模型为 ${esc(r.extractor)}${
+    `<div class="note">基准使用 v${esc(r.version)}，可切换被测版本。已沿用基准的范围、运行方式和 Top K 策略。${r.reasoning ? `已预填推理模式「${esc(reasoningLabel(mode, installedEngine().reasoning_modes))}」。` : ""}基准提炼模型为 ${esc(r.extractor)}${
       r.judge ? "，裁判为 " + esc(r.judge) : ""
     }。本次使用当前模型配置，请在启动前核对。</div>`,
   );

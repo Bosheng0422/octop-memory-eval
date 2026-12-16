@@ -246,6 +246,7 @@ function metrics() {
       '<p class="note">充分率衡量可见上下文能否支撑参考答案，只计算有效判分。召回命中率按至少命中一条完整证据的题目计算。无适用样本时显示 —。</p>' +
       jsonBlock(m, "完整组件指标");
   } else body = '<p class="note">此处为已写入的回放与召回结果，暂无判分。</p>';
+  if (r.environment) body = jsonBlock(r.environment, "回放环境与依赖版本") + body;
   const ex = r.extraction;
   if (r.native_defaults) {
     body = jsonBlock({ defaults: r.native_defaults, overrides: r.overrides || {} }, "库默认设置与本次显式覆盖") + body;
@@ -355,6 +356,17 @@ function modelFields(role) {
           "支持 HTTPS 或本机 HTTP 地址",
         )
       : "") +
+    (compat
+      ? field(
+          "评测请求超时（秒）",
+          input(
+            role + "_timeout_seconds",
+            cfg.timeout_seconds ?? "",
+            'type="number" min="0" step="any" placeholder="使用默认值"',
+          ),
+          "按单次请求设置。测试连接仍限时 30 秒。",
+        )
+      : "") +
     (compat && ex
       ? field(
           "重模型（可选）",
@@ -449,6 +461,7 @@ async function saveModels() {
   const payload = { extractor: modelDraft("extractor"), judge: modelDraft("judge") };
   const models = await api("models", payload);
   state.models = models;
+  state.engines = (await api("state")).engines;
   if (route() === "models") modelPage();
   toast(Object.values(models).some((cfg) => cfg.key_status === "file")
     ? "模型配置与密钥已保存到本机"

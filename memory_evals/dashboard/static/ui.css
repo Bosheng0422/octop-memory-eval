@@ -1851,3 +1851,85 @@ dialog:has(#start-form) {
     grid-column: 1 / -1;
   }
 }
+
+/* Installed wheels and PyPI releases */
+nav a { white-space: nowrap; }
+nav a.has-update::before {
+  content: "";
+  position: absolute;
+  top: 23%;
+  right: -7px;
+  width: 6px;
+  height: 6px;
+  background: var(--blue);
+  border-radius: 50%;
+}
+.engine-summary, .engine-summary > div, .engine-summary a {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.engine-summary {
+  padding: 20px 24px;
+  flex-wrap: wrap;
+  gap: 14px 32px;
+  color: var(--dim);
+}
+.engine-summary > div:first-child svg { color: var(--blue); }
+.engine-summary a { margin-left: auto; gap: 4px; }
+.engine-explain { color: var(--dim); margin: 16px 2px; font-size: 13px; }
+.engine-table { overflow: hidden; }
+.engine-table .panel-head { padding: 17px 24px; flex-wrap: wrap; }
+.engine-table .actions { justify-content: flex-end; gap: 16px; }
+.engine-table .badge { margin-left: 4px; }
+.engine-table td:nth-child(4) .badge { margin: 0; }
+.engine-table .small { min-width: 82px; }
+.engine-field a { font-size: 12px; margin-left: auto; }
+.engine-field > span { display: flex; align-items: center; }
+@media (max-width: 1110px) {
+  .top-inner { gap: 20px; }
+  nav { gap: 16px; }
+}
+@media (min-width: 761px) and (max-width: 965px) {
+  nav a svg { display: none; }
+  nav { gap: 12px; }
+  .top-inner { gap: 12px; }
+}
+@media (max-width: 760px) {
+  .top-inner { gap: 0; }
+  nav { overflow-x: auto; gap: 14px; }
+  .engine-summary { padding: 16px; gap: 10px 18px; }
+  .engine-summary a { margin-left: 0; }
+  .engine-table .panel-head { padding: 14px 16px; }
+}
+#start-form .modal-foot {
+  position: sticky;
+  bottom: 0;
+  background: white;
+}
+@media (max-width: 760px) {
+  .engine-table :is(table, tbody) { display: block; }
+  .engine-table thead { display: none; }
+  .engine-table tr {
+    display: flex;
+    align-items: center;
+    gap: 6px 12px;
+    flex-wrap: wrap;
+    border-top: 1px solid var(--line);
+    padding: 14px 16px;
+  }
+  .engine-table td {
+    display: block;
+    border: 0;
+    padding: 0;
+    font-size: 12px;
+    color: var(--dim);
+  }
+  .engine-table td:first-child { order: -3; }
+  .engine-table td:nth-child(4) { order: -2; }
+  .engine-table td:last-child { width: 100%; }
+  .engine-table td:nth-child(3)::before { content: "Python "; }
+  .engine-table td:nth-child(5) { white-space: normal; }
+  .engine-table td:nth-child(5):has(.no-budget) { display: none; }
+  .engine-table .actions { gap: 14px; }
+}

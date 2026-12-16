@@ -18,7 +18,7 @@ run 默认使用本机 Ollama 的 qwen3:4b。准备目录按完整单元回放�
 
 ## 重新准备
 
-Python 3.12。基础依赖见根目录 requirements.txt，读取 Parquet 另装 requirements-data.txt。与主入口共用 `octop-memory==1.0.8`，可在仓库根目录执行 `make doctor` 核对版本。`check` 和 `prepare` 默认从 `datasets/raw/` 读取 `user/`、`experience/` 下的上游仓库和 `data/` 下的 Hugging Face 语料。其他位置可用 `--root` 指定。每套数据的加载函数在[注册表](../memory_evals/datasets/catalog.py)中指定。原始文件路径见[各数据集适配器](../memory_evals/datasets/)。可选 manifest.json 提供源仓库提交号。准备结果单独记录 SHA-256。准备、检查和读取已准备的文件不会调用模型。
+Python 3.12。基础依赖见根目录 requirements.txt，读取 Parquet 另装 requirements-data.txt。与主入口共用 `octop-memory==1.0.9`，可在仓库根目录执行 `make doctor` 核对版本。`check` 和 `prepare` 默认从 `datasets/raw/` 读取 `user/`、`experience/` 下的上游仓库和 `data/` 下的 Hugging Face 语料。其他位置可用 `--root` 指定。每套数据的加载函数在[注册表](../memory_evals/datasets/catalog.py)中指定。原始文件路径见[各数据集适配器](../memory_evals/datasets/)。可选 manifest.json 提供源仓库提交号。准备结果单独记录 SHA-256。准备、检查和读取已准备的文件不会调用模型。
 
 ```sh
 .venv/bin/python -m pure_memory check --out runs/audit-new

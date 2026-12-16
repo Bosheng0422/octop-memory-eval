@@ -257,6 +257,12 @@ class NativeOctopTests(unittest.TestCase):
         self.assertEqual(len(row["questions"]), 1)
         self.assertTrue((self.output / "checkpoints/0.sqlite").is_file())
         self.assertEqual(meta["overrides"], {})
+        self.assertEqual(
+            meta["environment"]["packages"]["octop-memory"], meta["octop_memory"]
+        )
+        self.assertEqual(
+            describe(self.root, "runs/example")["environment"], meta["environment"]
+        )
         self.assertEqual(meta["k"], recall_limit())
         self.assertEqual(meta["extractor_usage"]["completion_tokens"], 24 * attempts)
         self.assertEqual(meta["extractor_usage"]["errors"], attempts)

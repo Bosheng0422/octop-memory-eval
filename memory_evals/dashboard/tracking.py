@@ -30,6 +30,8 @@ def failure(line, code):
         }.get(status, "模型服务异常")
         return f"HTTP {status} · {hint}"
     for marker, hint in (
+        ("实际加载的 octop-memory", "加载版本不一致，请在版本管理中核对安装环境"),
+        ("记忆库未从选定", "记忆库未从选定的独立环境加载，请核对安装环境"),
         ("resume configuration", "续跑配置不一致，请检查数据、提炼模型与 Octop 版本"),
         ("resume checkpoint", "会话恢复点缺失或校验失败，请选择更早的会话"),
         ("resume session", "会话序号或原始记录与数据集不匹配"),

@@ -23,7 +23,7 @@ setup-personamem: setup
 	"$(PY)" scripts/prepare_personamem.py
 
 PORT ?= 8771
-# An optional local wheel overlay is shared by the dashboard and its workers.
+# An optional local wheel overlay only applies to the built-in engine.
 # Do not change the pinned CLI or the environment checked by make doctor.
 DASHBOARD_ENGINE ?= $(VENV)/dashboard-engine
 ifneq ($(wildcard $(DASHBOARD_ENGINE)/octop_memory/__init__.py),)

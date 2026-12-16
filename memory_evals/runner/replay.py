@@ -114,6 +114,9 @@ def replay(
             }
 
         if native:
+            from memory_evals.systems.octop.environment import environment
+
+            info["environment"] = environment()
             overrides = {}
             reasoning = info.get("models", {}).get("extractor", {}).get("reasoning")
             if reasoning:

@@ -176,6 +176,7 @@ def describe(root, run_id):
         status="complete" if summary or PROFILES[key].mode == "trace" else "replayed",
         system=system.get("name", "octop"),
         version=meta.get("octop_memory") or system.get("octop_memory"),
+        environment=meta.get("environment"),
         extractor=meta.get("extractor"),
         judge=summary.get("judge"),
         queries=summary.get("queries", meta.get("workload", {}).get("queries")),

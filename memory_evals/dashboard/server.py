@@ -19,6 +19,7 @@ ASSETS = {
     "/ui.css": "ui.css",
     "/core.js": "core.js",
     "/benchmarks.js": "benchmarks.js",
+    "/versions.js": "versions.js",
     "/benchmarks.css": "benchmarks.css",
     "/overview.js": "overview.js",
     "/views.js": "views.js",
@@ -96,6 +97,15 @@ def handler_for(app):
                         raise ValueError("无效的参数")
                     if url.path == "/api/baseline":
                         return self.send(benchmarks.pin(app, data))
+                    if url.path == "/api/versions/check":
+                        return self.send(app.engines.catalog(refresh=True))
+                    if url.path in ("/api/versions/install", "/api/versions/default"):
+                        cfg = app.models["extractor"]
+                        if url.path == "/api/versions/install":
+                            app.engines.install(data["version"], cfg)
+                        else:
+                            app.engines.set_default(data["version"], cfg)
+                        return self.send(app.engines.installed(cfg))
                     if url.path == "/api/models":
                         return self.send(app.save(data))
                     if url.path == "/api/probe":
@@ -107,6 +117,8 @@ def handler_for(app):
                 elif url.path in ASSETS:
                     file = STATIC / ASSETS[url.path]
                     return self.send(file.read_bytes(), mime=TYPES[file.suffix])
+                elif url.path == "/api/versions":
+                    return self.send(app.engines.catalog())
                 elif url.path == "/api/state":
                     job = app.status()
                     return self.send(
@@ -116,6 +128,7 @@ def handler_for(app):
                             models=app.config(),
                             job=job,
                             version=version("octop-memory"),
+                            engines=app.engines.installed(app.models["extractor"]),
                             native_defaults=native_defaults(),
                             progress=True,
                             max_workers=MAX_WORKERS,

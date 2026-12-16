@@ -7,7 +7,7 @@ import subprocess
 import sys
 import threading
 from datetime import datetime
-from importlib.metadata import version
+from pathlib import Path
 from uuid import uuid4
 
 from memory_evals.core.progress import MAX_WORKERS
@@ -23,6 +23,7 @@ from memory_evals.systems.octop.defaults import recall_limit
 
 from .artifacts import committed_sessions, datasets, describe, run_folder
 from .credentials import read_keys, save_keys, validated_key
+from .engines import Engines, worker_env
 from .probe import probe_models
 from .tracking import Tracker
 
@@ -47,6 +48,14 @@ def settings(role, data):
         fields["base_url"] = validate_base_url(
             (data.get("base_url") or "").strip(), role=role
         )
+        timeout = data.get("timeout_seconds")
+        if timeout not in (None, ""):
+            if (
+                isinstance(timeout, bool)
+                or not 0 < float(timeout) <= threading.TIMEOUT_MAX
+            ):
+                raise ValueError("请求超时秒数无效")
+            fields["timeout_seconds"] = float(timeout)
         heavy = (data.get("model_heavy") or "").strip()
         if role == "extractor" and heavy:
             if len(heavy) > 180 or not heavy.isprintable():
@@ -60,14 +69,17 @@ def settings(role, data):
     return fields
 
 
-def run_extractor(connection, mode):
+def run_extractor(connection, mode, modes=None):
     """Apply a single run's override to a copy, never the stored connection."""
     if not isinstance(mode, str):
         raise ValueError("请选择有效的记忆提炼推理模式")
     config = dict(connection)
     if mode != "inherit":
         config["reasoning"] = mode
-    ModelSpec(role="extractor", **config)
+    if modes is None:
+        ModelSpec(role="extractor", **config)
+    elif mode != "inherit" and mode not in modes:
+        raise ValueError("选定的记忆库和提炼模型不支持该推理模式")
     return config
 
 
@@ -82,6 +94,7 @@ class Dashboard:
     def __init__(self, root):
         self.root = root
         self.folder = root / ".cache/eval-dashboard"
+        self.engines = Engines(self.folder)
         self.file = self.folder / "models.json"
         self.key_file = root / ".eval-secrets" / "dashboard.json"
         self.lock = threading.RLock()
@@ -228,14 +241,15 @@ class Dashboard:
         if type(number) is not int or not 1 <= number <= saved + int(not complete):
             raise ValueError("会话序号超出可恢复范围")
         mode = header["model"].get("reasoning", "inherit")
-        model = ModelSpec(
-            role="extractor", **run_extractor(self.models["extractor"], mode)
-        ).to_manifest()
+        model = ModelSpec(role="extractor", **self.models["extractor"]).to_manifest()
+        if mode != "inherit":
+            model["reasoning"] = mode
         if any(model.get(k) != v for k, v in header["model"].items()):
             raise ValueError("请先将提炼模型、服务地址和参数切换回源运行配置")
         return dict(
             action="replay",
             dataset=header["dataset"],
+            version=header["system"]["octop_memory"],
             reasoning=mode,
             system="octop",
             k=header["k"] if header["k_source"] == "explicit" else None,
@@ -254,6 +268,8 @@ class Dashboard:
             if resume:
                 data = self._resume_request(data)
             action = data["action"]
+            engine = None
+            python = Path(sys.executable)
             roles = []
             job_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:5]
             if action == "score":
@@ -297,7 +313,19 @@ class Dashboard:
                 if system not in ("octop", "no-memory", "full-context"):
                     raise ValueError("未知记忆系统")
                 default_k = data.get("k") in (None, "")
-                k = recall_limit() if default_k else int(data["k"])
+                if system == "octop":
+                    engine, python = self.engines.resolve(
+                        data.get("version", self.engines.default()),
+                        self.models["extractor"],
+                    )
+                if default_k:
+                    k = (
+                        engine["native_defaults"]["recall_limit"]
+                        if engine
+                        else recall_limit()
+                    )
+                else:
+                    k = int(data["k"])
                 if (
                     type(data["limit"]) not in (int, str)
                     or not str(data["limit"]).isdecimal()
@@ -356,13 +384,16 @@ class Dashboard:
             env, config = self._env(roles)
             if "extractor" in config:
                 mode = data.get("reasoning", "inherit")
-                config["extractor"] = run_extractor(config["extractor"], mode)
+                config["extractor"] = run_extractor(
+                    config["extractor"], mode, engine["reasoning_modes"]
+                )
+                env = worker_env(env, engine, python)
             env["MEMORY_EVAL_PROGRESS"] = "1"
             frozen = self.folder / "jobs" / f"{job_id}.json"
             _write(frozen, config)
             args += ["--model-config", str(frozen), "--out", str(self.root / run_id)]
             process = subprocess.Popen(
-                [sys.executable, "-u", "-m", "memory_evals", *args],
+                [str(python), "-u", "-m", "memory_evals", *args],
                 cwd=self.root,
                 env=env,
                 start_new_session=True,
@@ -381,13 +412,13 @@ class Dashboard:
                 k=k if action != "score" else run["k"],
                 version=run.get("version")
                 if action == "score"
-                else (version("octop-memory") if system == "octop" else None),
+                else (engine["version"] if engine else None),
                 started=datetime.now().timestamp(),
                 sessions=0,
                 message="正在判分" if action == "score" else "正在准备数据",
                 models={role: config[role]["model"] for role in config},
             )
-            if "extractor" in config and supported_modes(config["extractor"]):
+            if engine and engine["reasoning_modes"]:
                 self.job["reasoning"] = mode
             if action != "score":
                 self.job.update(

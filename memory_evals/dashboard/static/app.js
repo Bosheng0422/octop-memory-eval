@@ -161,8 +161,8 @@ function showTrace() {
   $(".stages .on").scrollIntoView({ block: "nearest", inline: "nearest" });
   $(".trace-body").scrollTop = 0;
 }
-function runReasoningField(mode) {
-  const modes = state.models.extractor.reasoning_modes || [];
+function runReasoningField(mode, engine) {
+  const modes = engine.reasoning_modes;
   if (!modes.length) return "";
   const choices = modes
     .filter((value) => value !== "auto" || mode === "auto")
@@ -172,14 +172,14 @@ function runReasoningField(mode) {
     `<select id="reasoning" name="reasoning" aria-describedby="reasoning-help">${opts(choices, mode)}</select>`,
   )}<small id="reasoning-help"></small></div>`;
 }
-function updateReasoning(octop) {
+function updateReasoning(octop, engine) {
   const select = $("#reasoning");
   if (!select) return;
   $("#run-reasoning").hidden = !octop;
   select.disabled = !octop;
-  const policy = state.native_defaults?.reasoning;
+  const policy = engine.native_defaults.reasoning;
   const inherited = select.value === "inherit" || select.value === "auto";
-  const modes = state.models.extractor.reasoning_modes;
+  const modes = engine.reasoning_modes;
   const hint = inherited && policy
     ? policy.candidate === policy.episode
       ? `候选和情节提炼默认请求${reasoningLabel(policy.candidate)}。只对本次评测生效。`
@@ -191,7 +191,9 @@ function updateReasoning(octop) {
     ? "当前模型未匹配候选提炼的推理控制参数，将沿用服务商默认值。"
     : hint;
 }
-function openNew(key, mode = "inherit") {
+function openNew(key, mode = "inherit", version = defaultVersion()) {
+  const engine = installedEngine(version);
+  if (!engine) return toast("请先在版本管理中安装选定版本", true);
   const allowed = state.datasets.filter(canRun);
   const choice = key || allowed.find((d) => d.key === "personamem")?.key || allowed[0]?.key;
   if (!allowed.length)
@@ -222,7 +224,15 @@ function openNew(key, mode = "inherit") {
    )}</select>`,
  )}
  ${field("运行方式", '<select name="action" id="phase"></select>')}</div>
- ${runReasoningField(mode)}
+ <label class="field engine-field" id="engine-field"><span>Octop Memory 版本
+   <a href="#versions" data-do="to-versions">管理版本</a></span>
+   <select id="enginePick" name="version">${opts(
+     state.engines.installed.map((e) => [e.version, "v" + e.version +
+       (e.version === defaultVersion() ? " · 默认" : "") +
+       (e.source === "builtin" ? " · 面板内置" : " · 独立环境")]), version,
+   )}</select>
+ </label>
+ <div id="engine-reasoning">${runReasoningField(mode, engine)}</div>
  <section class="scope-box">
  <div class="scope-heading"><strong id="scope-total"></strong><div id="scope-presets" class="seg"></div></div>
  <div class="scope-fields">${field(
@@ -230,9 +240,7 @@ function openNew(key, mode = "inherit") {
    input("limit", 1, 'type="number" id="limit" min="1" required'),
  )}
  ${field("回放并发数", '<select id="workers" name="workers"></select>')}
- ${field("Top K", state.native_defaults
-    ? input("k", "", `type="number" min="1" max="100" placeholder="跟随库默认（${state.native_defaults.recall_limit}）"`)
-    : input("k", 5, 'type="number" min="1" max="100" required'))}</div>
+ ${field("Top K", input("k", "", 'type="number" min="1" max="100"'))}</div>
  <small id="worker-help"></small>
  <div id="scope" aria-live="polite"></div>
  </section>
@@ -273,7 +281,12 @@ function updateNew(change) {
     );
   }
   $("#ckbox").hidden = !octop;
-  updateReasoning(octop);
+  $("#engine-field").hidden = !octop;
+  $("#enginePick").disabled = !octop;
+  const engine = installedEngine($("#enginePick").value);
+  const defaults = engine.native_defaults;
+  $("#start-form [name=k]").placeholder = octop ? `跟随库默认（${defaults.recall_limit}）` : "不限制";
+  updateReasoning(octop, engine);
   const limit = Number($("#limit").value);
   for (const button of document.querySelectorAll("#scope-presets button")) {
     const active = Number(button.dataset.n) === limit;
@@ -292,8 +305,8 @@ function updateNew(change) {
   ];
   $("#budget").textContent =
     (limit === d.units ? "全量运行。" : "") +
-    (octop && state.native_defaults
-      ? `沿用 octop-memory ${state.version}，候选和情节输出预算${budgetLabel(state.native_defaults.extraction_budget)}${$("#reasoning") ? `，提炼推理采用「${$("#reasoning").selectedOptions[0].textContent}」` : ""}，页面生成${state.native_defaults.extraction.regen_pages ? "开启" : "关闭"}。`
+    (octop
+      ? `使用 octop-memory ${engine.version}，候选和情节输出预算${budgetLabel(defaults.extraction_budget)}${$("#reasoning") ? `，提炼推理采用「${$("#reasoning").selectedOptions[0].textContent}」` : ""}，页面生成${defaults.extraction.regen_pages ? "开启" : "关闭"}。`
       : "") +
     (parts.length
       ? parts.join("　") + "。将调用以上模型，远程接口可能产生费用。"
@@ -410,6 +423,7 @@ document.addEventListener("click", async (e) => {
   const { do: a, key, id, n, j } = target.dataset;
   try {
     if (a.startsWith("bench") || a === "watchRun") return await onBenchmarkClick(a, target.dataset);
+    if (a.startsWith("version")) return await versionAction(a, key);
     switch (a) {
       case "scopePreset":
         $("#limit").value = n;
@@ -426,6 +440,9 @@ document.addEventListener("click", async (e) => {
         await openLogs(id);
         break;
       case "close":
+        modal.close();
+        break;
+      case "to-versions":
         modal.close();
         break;
       case "to-data":
@@ -456,7 +473,7 @@ document.addEventListener("click", async (e) => {
         const prefix = i ? `复用前 ${num(i)} 场的记录。` : "从第一场开始。";
         show(
           `从 ${sid(i)} 续跑`,
-          `<div class="modal-in"><p>${prefix}使用提炼模型 <b>${esc(state.models.extractor.model)}</b>，重新提炼本单元从 ${sid(i)} 起的会话，并重新召回。</p>
+          `<div class="modal-in"><p>${prefix}沿用 octop-memory ${esc(current.run.version)}，使用提炼模型 <b>${esc(state.models.extractor.model)}</b>，重新提炼本单元从 ${sid(i)} 起的会话，并重新召回。</p>
           ${runReasoning(current.run) ? `<p>沿用源运行的提炼推理模式 · ${esc(runReasoning(current.run))}</p>` : ""}
           <p>其他单元已保存的记录会复用，未完成的部分会继续执行。将另存为新运行，保留原记录和分数。</p>
           <p class="note">本次仅回放与召回，可能产生提炼费用。${current.run.mode === "trace" ? "" : "结束后可单独追加判分。"}</p></div>
@@ -569,6 +586,14 @@ document.addEventListener("change", async (e) => {
       modelFields(t.dataset.role);
     }
     if (t.id === "workers") updateWorkerHelp();
+    if (t.id === "enginePick") {
+      const engine = installedEngine(t.value);
+      const mode = $("#reasoning")?.value || "inherit";
+      const keep = engine.reasoning_modes.includes(mode);
+      $("#engine-reasoning").innerHTML = runReasoningField(keep ? mode : "inherit", engine);
+      if (!keep && mode !== "inherit") toast("所选版本不支持原推理模式，已恢复为继承记忆库。");
+      updateNew(false);
+    }
     if (["datasetPick", "phase", "system", "reasoning"].includes(t.id)) updateNew(t.id === "datasetPick");
   } catch (err) {
     toast(err.message, true);
@@ -617,6 +642,7 @@ window.addEventListener("resize", () => {
   if ($("#chart")) drawChart();
 });
 sync().then(() => {
+  if (state && route() !== "versions") checkReleases();
   const id = new URLSearchParams(location.search).get("log");
   if (id && state?.runs.some((run) => run.id === id && run.has_log)) openLogs(id);
 });

@@ -457,6 +457,24 @@ class DashboardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "API Key"):
             self.app._env(["judge"])
 
+    def test_compat_timeout_survives_restart_and_reaches_job_config(self):
+        cfg = {
+            role: dict(
+                provider="openai-compat",
+                base_url="http://127.0.0.1:8772/v1",
+                model="local",
+                timeout_seconds=timeout,
+            )
+            for role, timeout in (("extractor", "600"), ("judge", ""))
+        }
+        self.assertEqual(request(self.app, "/api/models", cfg)[0], 200)
+        _, frozen = Dashboard(self.root)._env(["extractor", "judge"])
+        self.assertEqual(frozen["extractor"]["timeout_seconds"], 600)
+        self.assertNotIn("timeout_seconds", frozen["judge"])
+        for invalid in ("0", "-1", "nan", "inf", True):
+            cfg["extractor"]["timeout_seconds"] = invalid
+            self.assertEqual(request(self.app, "/api/models", cfg)[0], 400)
+
     def test_save_rotate_clear_and_env_only_survive_restart(self):
         cfg = {
             r: dict(provider="tencent-tokenhub", model="hy4", api_key="fake-" + r)

@@ -74,6 +74,7 @@ const grade = (k) => badge(...(Object.hasOwn(grades, k) ? grades[k] : [k]));
 const nav = {
   overview: ["评测总览", "grid"],
   benchmarks: ["版本观测", "line"],
+  versions: ["版本管理", "layers"],
   datasets: ["数据集", "db"],
   runs: ["运行记录", "clock"],
   models: ["模型配置", "tune"],
@@ -214,7 +215,9 @@ async function render() {
     )
     .join("");
   document.title = nav[key][0] + " · Octop Eval";
+  updateVersionHint();
   if (key === "benchmarks") return benchmarkPage(seq);
+  if (key === "versions") return versionPage(seq);
   if (key === "datasets") return dataPage();
   if (key === "models") return modelPage();
   if (key === "runs") return runPage();
