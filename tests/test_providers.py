@@ -155,6 +155,35 @@ class ModelConfigTests(unittest.TestCase):
 
 
 class MeteringTests(unittest.TestCase):
+    def test_mode_breakdown_survives_worker_merge_without_counting_reasoning_twice(
+        self,
+    ):
+        acc = UsageAccumulator(output_price_per_1m=1.0)
+        for mode, tokens, ms in [
+            ("off", 0, 13),
+            ("high", 200, 750),
+            ("high", None, 250),
+        ]:
+            worker = UsageAccumulator(output_price_per_1m=1.0)
+            worker.record(
+                latency_ms=ms,
+                usage={
+                    "prompt_tokens": 10,
+                    "completion_tokens": 300,
+                    "reasoning_tokens": tokens,
+                },
+                reasoning={"stage": "candidate", "requested": mode, "status": "sent"},
+            )
+            acc.merge(worker.snapshot())
+        summary = acc.summary()
+        self.assertEqual((summary["total_tokens"], summary["cost_usd"]), (930, 0.0009))
+        self.assertEqual(summary["reasoning_tokens"], 200)
+        self.assertEqual(summary["reasoning_reported_calls"], 2)
+        groups = summary["by_reasoning"]
+        self.assertEqual(groups["candidate/off/sent"]["reasoning_tokens"], 0)
+        self.assertEqual(groups["candidate/high/sent"]["total_latency_ms"], 1000)
+        self.assertEqual(groups["candidate/high/sent"]["reasoning_reported_calls"], 1)
+
     def test_usage_accumulator_thread_safety_cost_and_percentiles(self) -> None:
         acc = UsageAccumulator(input_price_per_1m=2.0, output_price_per_1m=4.0)
 

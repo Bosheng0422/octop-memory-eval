@@ -59,14 +59,57 @@ def _model(spec):
             "temperature",
             "max_tokens",
             "constrain_ids",
+            "reasoning",
         )
     )
+
+
+def _scope(root, folder, run, meta, source):
+    """Never infer old sample membership from a run's requested limit alone."""
+    if run["qa"]:
+        return (
+            [
+                u.get("uuid") or str(u["index"])
+                for u in meta.get("users", [])
+                if run["status"] == "complete"
+                or any(
+                    s.get("atom_count") is not None or s.get("status") == "complete"
+                    for s in u.get("sessions", [])
+                )
+            ],
+            meta.get("dataset_units"),
+            False,
+        )
+    ids = meta.get("unit_ids")
+    if ids is None:
+        try:
+            ids = artifacts.unit_ids(folder / "replay.jsonl", run.get("sessions"))
+        except (KeyError, OSError, ValueError):
+            ids = []
+    total = meta.get("dataset_units") or run.get("dataset_units")
+    prefix = meta.get("unit_selection") == "prefix"
+    if source and ids and not prefix and run["dataset"] in artifacts.PROFILES:
+        prepared = root / "datasets/prepared" / run["dataset"]
+        try:
+            manifest = artifacts.read(prepared / "manifest.json")
+            if manifest.get("sha256") == source and manifest.get(
+                "history_sha256"
+            ) == meta.get("history_sha256"):
+                total = manifest["units"]
+                prefix = artifacts.unit_ids(prepared / "cases.jsonl", len(ids)) == ids
+        except (OSError, KeyError, ValueError):
+            pass
+    return ids, total, prefix
 
 
 def _record(root, run):
     folder = artifacts.run_folder(root, run["id"])
     qa = run["qa"]
-    meta = {} if run.get("partial") else artifacts.read(folder / "manifest.json")
+    if run.get("partial"):
+        header = folder / "resume.json"
+        meta = artifacts.read(header) if header.is_file() else {}
+    else:
+        meta = artifacts.read(folder / "manifest.json")
     cfg = meta.get("config", {}) if qa else meta
     system = meta.get("system", {})
     summary = {}
@@ -79,6 +122,12 @@ def _record(root, run):
         else workload.get("units", summary.get("users", meta.get("limit_users")))
     )
     source = cfg.get("data_sha256" if qa else "sha256")
+    ids, dataset_units, prefix = _scope(root, folder, run, meta, source)
+    planned_units = run.get("planned_units")
+    if qa and run["status"] != "complete":
+        planned_units = units
+    if units is None or run.get("partial") or planned_units:
+        units = len(ids) or None
     metric, hits, total, invalid = _primary(run)
     version = run.get("version")
     native = run.get("native_defaults") or {}
@@ -96,6 +145,8 @@ def _record(root, run):
     full = bool(
         version
         and source
+        and ids
+        and len(ids) == units
         and run.get("extractor")
         and score is not None
         and not derived
@@ -136,6 +187,11 @@ def _record(root, run):
         else None,
         calls=usage.get("calls"),
         p95=usage.get("p95_latency_ms"),
+        request_ms=usage.get("total_latency_ms"),
+        reasoning_tokens=usage.get("reasoning_tokens")
+        if usage.get("reasoning_reported_calls") == usage.get("calls")
+        else None,
+        reasoning_exhausted=ex.get("reasoning_exhausted"),
     )
     if qa and run["status"] == "complete":
         values.update(
@@ -164,7 +220,18 @@ def _record(root, run):
     record.update(
         version=version,
         group=group,
+        reasoning=(
+            meta.get("overrides", {}).get("reasoning")
+            or run.get("reasoning")
+            or ("inherit" if native.get("reasoning") else None)
+        ),
         units=units,
+        unit_ids=ids,
+        dataset_units=dataset_units,
+        unit_prefix=prefix,
+        planned_units=planned_units,
+        workers=meta.get("workers", run.get("workers")),
+        history_source=meta.get("history_sha256"),
         k=k,
         derived=derived,
         metric=metric,
@@ -179,6 +246,8 @@ def _record(root, run):
         recall_mode=system.get("recall_mode"),
         can_repeat=bool(
             not qa
+            and prefix
+            and len(ids) == units
             and not derived
             and source
             and meta.get("limit_sessions") is None
@@ -195,6 +264,7 @@ def _record(root, run):
         "数据集或评测方式": group,
         "主指标": metric,
         "数据指纹": (source, meta.get("history_sha256")),
+        "单元 ID 或顺序": ids,
         "样本范围": (
             units,
             run["sessions"],
@@ -301,6 +371,11 @@ def pin(app, data):
 
 
 def _integrity_error(record, sessions, questions):
+    if (
+        not record["qa"]
+        and list(dict.fromkeys(s["user"] for s in sessions)) != record["unit_ids"]
+    ):
+        return "实际回放单元 ID 与运行清单不一致"
     if len(sessions) != record["sessions"]:
         return "会话明细与汇总场次不一致"
     if record["metric"] == "success":

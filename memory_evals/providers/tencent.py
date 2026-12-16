@@ -18,6 +18,7 @@ from urllib.request import getproxies_environment, proxy_bypass_environment
 from octop_memory.ports.llm import LLMClientError
 
 from memory_evals.providers.metering import normalize_usage
+from memory_evals.providers.reasoning import ReasoningAdapter
 
 _HOST = "tokenhub.tencentmaas.com"
 TOKENHUB_BASE_URL = f"https://{_HOST}/v1"
@@ -60,7 +61,7 @@ def _connection(timeout=180):
     return conn
 
 
-class TencentTokenHubClient:
+class TencentTokenHubClient(ReasoningAdapter):
     """A synchronous LLMClient with a fixed HTTPS origin and one attempt per call."""
 
     def __init__(
@@ -160,6 +161,7 @@ class TencentTokenHubClient:
         max_tokens=None,
         temperature=None,
         response_format="text",
+        memory_policy=None,
     ) -> str:
         # 抽取、作答和评分共用这个入口，各阶段自行传入提示词和输出格式。
         messages = []
@@ -180,6 +182,7 @@ class TencentTokenHubClient:
                 del payload["max_tokens"]
         elif self.model in ("hy4-flash", "hy4", "hy4-preview", "hy3"):
             payload["thinking"] = {"type": "disabled"}
+        payload.update(self.reasoning_body(self.model, memory_policy))
         if response_format == "json":
             payload["response_format"] = (
                 {
@@ -200,12 +203,16 @@ class TencentTokenHubClient:
         try:
             choice = result["choices"][0]
             reason = choice["finish_reason"]
-            content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError):
             raise LLMClientError("TokenHub returned an invalid completion") from None
         self.last_finish_reason = reason
         if reason == "length":
             raise LLMClientError("TokenHub completion reached the output token limit")
+        # 输出预算可能在产生任何可见内容前耗尽，此时 message 也可能为空。
+        try:
+            content = choice["message"]["content"]
+        except (KeyError, TypeError):
+            raise LLMClientError("TokenHub returned an invalid completion") from None
         if reason != "stop" or not isinstance(content, str) or not content.strip():
             raise LLMClientError("TokenHub did not return a complete text answer")
         if self._api_key in content:

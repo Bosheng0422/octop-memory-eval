@@ -21,9 +21,72 @@ const benchRows = () => bench.rows.filter((r) => r.group === bench.group);
 const benchPick = (id) => bench.rows.find((r) => r.id === id);
 const benchStatus = (r) => statusMap[r.status]?.[0] || r.status;
 const benchScore = (r) => (r.score == null ? "—" : pct(r.hits, r.total));
+function extractionStatus(r) {
+  const { success, truncated } = r.stats || {};
+  if (success == null || success === 1) return "";
+  const extra = truncated ? " · 截断 " + pct(truncated, 1) : "";
+  return `<small class="bm-extraction-warning">提炼成功率 ${pct(success, 1)}${extra}</small>`;
+}
+function unitScope(r) {
+  const count = r.unit_ids?.length;
+  if (r.planned_units) return `已涉及 ${num(count || 0)} / ${num(r.planned_units)} 个单元`;
+  if (!count) return r.units ? `${num(r.units)} 个单元 · ID 未记录` : "单元范围未知";
+  const total = r.dataset_units ? ` / ${num(r.dataset_units)}` : "";
+  if (r.unit_prefix) return `单元 ${count === 1 ? "1" : "1–" + num(count)}${total}`;
+  return `${num(count)}${total} 个单元 · ${String(r.unit_ids[0]).slice(0, 10)}${count > 1 || String(r.unit_ids[0]).length > 10 ? "…" : ""}`;
+}
 const choiceText = (r) =>
-  [benchVersion(r), r.pinned ? "基准" : "", r.name, benchScore(r)].filter(Boolean).join(" · ");
+  [benchVersion(r), r.pinned ? "基准" : "", unitScope(r), r.reasoning && `推理 · ${reasoningLabel(r.reasoning)}`, r.name, benchScore(r)].filter(Boolean).join(" · ");
 const benchLink = (action, text, r, cls = "link") => btn(action, text, cls, `data-id="${esc(r.id)}"`);
+const scopeLink = (r) => r.unit_ids?.length
+  ? benchLink("benchUnits", esc(unitScope(r)) + " ›", r, "link bm-units")
+  : esc(unitScope(r));
+function showUnits(r) {
+  const note = r.planned_units
+    ? "仅列出已按顺序写入回放的单元，最后一个单元可能只完成了部分会话。"
+    : r.unit_prefix ? "序号对应本次使用的数据集顺序。" : "序号对应本次运行中的顺序。";
+  show("评测单元", `<div class="modal-in">
+    <strong>${esc(benchName(r.group))} · ${esc(benchVersion(r))}</strong>
+    <p>${esc(r.name)}<br>${esc(unitScope(r))}${r.workers ? " · 回放并发 " + num(r.workers) : ""}</p>
+    <small>${note}</small>
+    <ol class="unit-ids">${r.unit_ids.map((id) => `<li>${esc(id)}</li>`).join("")}</ol>
+  </div>`);
+}
+function coverageGroups(records) {
+  const groups = new Map();
+  for (const r of records) {
+    if (!["complete", "replayed"].includes(r.status) || !r.unit_ids?.length) continue;
+    const key = r.source ? JSON.stringify([r.source, r.history_source]) : r.id;
+    if (!groups.has(key)) groups.set(key, { source: r.source, history: r.history_source, ids: new Set(), runs: 0 });
+    const group = groups.get(key);
+    group.runs++;
+    if (r.stats?.success === 0) group.empty = (group.empty || 0) + 1;
+    group.total ||= r.dataset_units;
+    for (const id of r.unit_ids) group.ids.add(id);
+  }
+  return [...groups.values()];
+}
+function versionCoverage(r, records) {
+  if (records.length < 2) return "";
+  const groups = coverageGroups(records);
+  if (!groups.length) return "";
+  const x = groups[0];
+  const summary = groups.length === 1
+    ? `累计覆盖 ${num(x.ids.size)}${x.total ? " / " + num(x.total) : ""} 个单元`
+    : `分属 ${num(groups.length)} 份数据`;
+  return benchLink("benchCoverage", summary + " ›", r, "link bm-units bm-cumulative");
+}
+function showCoverage(r) {
+  const groups = coverageGroups(bench.rows.filter((v) => v.group === r.group && v.version === r.version));
+  show("版本累计覆盖", `<div class="modal-in">
+    <strong>${esc(benchName(r.group))} · ${esc(benchVersion(r))}</strong>
+    <p>按数据指纹分组，同一单元多次回放只计一次。覆盖数统计已完整回放的单元，包含提炼失败的情况。矩阵成绩来自所选单次运行。</p>
+    ${groups.map((x) => `<section class="coverage-list"><b>${num(x.ids.size)}${x.total ? " / " + num(x.total) : ""} 个单元 · ${num(x.runs)} 次运行</b>
+      ${x.empty ? `<small class="bm-extraction-warning">其中 ${num(x.empty)} 次运行的候选提炼全部失败</small>` : ""}
+      <small>数据指纹 ${esc(x.source?.slice(0, 12) || "未记录")}${x.history ? " · 历史 " + esc(x.history.slice(0, 12)) : ""}</small>
+      <ol class="unit-ids">${Array.from(x.ids, (id) => `<li>${esc(id)}</li>`).join("")}</ol></section>`).join("")}
+  </div>`);
+}
 const benchMetrics = [
   ["accuracy", "回答正确率", "%", 1],
   ["support", "上下文充分率", "%", 1],
@@ -43,6 +106,9 @@ const benchMetrics = [
   ["hallucinations", "幻觉", "", -1],
   ["calls", "提炼模型调用"],
   ["tokens", "提炼总 tokens"],
+  ["reasoning_tokens", "其中推理 tokens", "", -1],
+  ["reasoning_exhausted", "推理耗尽预算场次", "", -1],
+  ["request_ms", "提炼请求累计耗时", "ms", -1],
   ["p95", "提炼耗时 P95", "ms", -1],
 ];
 const benchValue = (x, unit) =>
@@ -145,7 +211,7 @@ function matrixHTML() {
           value == null || (entry && entry[2] !== "%")
             ? ""
             : `<i><em style="width:${Math.min(100, 100 * value)}%"></em></i>`
-        }</button></td>`;
+        }</button><div class="bm-cell-scope">${scopeLink(r)}${extractionStatus(r)}${versionCoverage(r, rs)}</div></td>`;
         })
         .join("");
       return `<tr class="${here ? "bm-active" : ""}">
@@ -169,7 +235,7 @@ function matrixHTML() {
        ["primary", "主指标"],
        ...benchMetrics
          .filter((m) =>
-           ["success", "truncated", "conflict", "promotion", "hit", "coverage", "tokens", "p95"].includes(
+           ["success", "truncated", "conflict", "promotion", "hit", "coverage", "tokens", "reasoning_tokens", "reasoning_exhausted", "request_ms", "p95"].includes(
              m[0],
            ),
          )
@@ -194,7 +260,7 @@ function matrixHTML() {
      ],
      body,
    )}
-   <div class="bm-foot">优先显示固定基准或同配置的最近一次完整评测。点击单元格查看各次运行，跨版本升降以逐题核对为准。</div></section>`;
+   <div class="bm-foot">优先显示固定基准或同配置的最近一次完整评测。点击成绩查看该版本各次运行，点击单元范围核对实际 ID。</div></section>`;
 }
 
 function drawBenchmarks() {
@@ -313,7 +379,8 @@ function historyTable() {
     <td><div class="bm-id" title="${esc(r.name)}">${esc(r.name)}</div><small>${num(r.sessions)} 场 · ${num(
       r.queries,
     )} 题 ${r.k ? " · K " + num(r.k) : ""}</small></td>
-    <td>${esc(r.extractor || "—")}<small>${esc(r.judge || "—")}</small></td><td>${status(r.status)}${
+    <td>${scopeLink(r)}<small>${r.workers ? "回放并发 " + num(r.workers) : "并发未记录"}</small></td>
+    <td>${esc(r.extractor || "—")}<small>${esc(r.judge || "—")}</small>${extractionStatus(r)}</td><td>${status(r.status)}${
       r.derived ? `<small>${esc(r.derived)}</small>` : ""
     }</td>
     <td><b>${benchScore(r)}</b><small>${esc(r.label)}</small></td><td>${benchLink(
@@ -330,7 +397,22 @@ function historyTable() {
     }</small></h2><select id="benchVersion" aria-label="筛选历史版本">${opts(
       [["*", "全部版本"], ...options.map((v) => [v, v === "?" ? "版本未知" : "v" + v])],
       bench.version,
-    )}</select></div>` + table(["版本 / 时间", "运行 / 规模", "提炼 / 裁判", "状态", "主指标", "操作"], body);
+    )}</select></div>` + table(["版本 / 时间", "运行 / 规模", "评测单元", "提炼 / 裁判", "状态", "主指标", "操作"], body);
+}
+
+function unitDifference(base, target) {
+  if (!base?.unit_ids?.length || !target.unit_ids?.length || !base.source ||
+      base.source !== target.source || base.history_source !== target.history_source) return "";
+  const left = new Set(base.unit_ids), right = new Set(target.unit_ids);
+  const before = base.unit_ids.filter((id) => !right.has(id));
+  const after = target.unit_ids.filter((id) => !left.has(id));
+  if (!before.length && !after.length) return "";
+  const list = (title, ids) => `<section><b>${title}（${num(ids.length)}）</b>${ids.length
+    ? `<ol class="unit-ids">${ids.map((id) => `<li>${esc(id)}</li>`).join("")}</ol>` : ""}</section>`;
+  return `<details class="bm-unit-diff">
+    <summary>单元差异　共同 ${num(left.size - before.length)} 个 · 仅对照起点 ${num(before.length)} 个 · 仅观察运行 ${num(after.length)} 个</summary>
+    <div class="pair">${list("仅对照起点", before)}${list("仅观察运行", after)}</div>
+  </details>`;
 }
 
 function drawComparison() {
@@ -354,6 +436,8 @@ function drawComparison() {
     <div class="bm-score">${benchScore(r)} <small>${
       r.score == null ? "暂无有效成绩" : num(r.hits) + " / " + num(r.total) + " 有效样本"
     }</small></div>
+    ${extractionStatus(r)}
+    <div class="bm-row">${scopeLink(r)}<small>${r.workers ? "回放并发 " + num(r.workers) : ""}</small></div>
     <div class="bm-row"><small>${runHint(r)}</small>${benchLink(
       "inspect",
       "查看运行 " + icon("arrow", 13),
@@ -372,6 +456,8 @@ function drawComparison() {
       )}</b></td>${paired ? `<td>${benchDelta(x, y, u, d)}</td>` : ""}</tr>`;
     })
     .join("");
+  const concurrencyHint = base?.workers && target.workers && base.workers !== target.workers
+    ? " 两次回放并发数不同，耗时和限流情况可能受影响。" : "";
   const hint = !base
     ? target.eligible
       ? target.pinned
@@ -399,7 +485,8 @@ function drawComparison() {
         : ""
     }
     </div>
-    <div class="bm-message ${reasons.length ? "bm-warn" : ""}">${icon("info", 16)}<span>${hint}</span></div>
+    <div class="bm-message ${reasons.length ? "bm-warn" : ""}">${icon("info", 16)}<span>${hint}${concurrencyHint}</span></div>
+    ${unitDifference(base, target)}
     ${paired && target.mode !== "trace" ? '<div id="benchChanges"></div>' : ""}
     ${
       metrics
@@ -478,16 +565,21 @@ function changesTable() {
 
 function repeatBenchmark(r) {
   const d = dataset(r.dataset);
-  if (!r.can_repeat || !canRun(d) || r.source !== d.sha256 || r.units > d.units)
+  if (!r.can_repeat || !canRun(d) || r.source !== d.sha256 || r.history_source !== d.history_sha256 || r.units > d.units)
     return toast("本地数据与原运行不一致，请先核对数据集。", true);
-  openNew(r.dataset);
+  const mode = r.reasoning || "inherit";
+  if (mode !== "inherit" && !state.models.extractor.reasoning_modes?.includes(mode))
+    return toast("当前提炼模型不支持基准的推理模式，请先核对模型配置。", true);
+  openNew(r.dataset, mode);
   $("#limit").value = r.units;
   $("#start-form [name=k]").value = r.k_source === "explicit" ? r.k : "";
   $("#phase").value = r.mode === "trace" || r.status === "replayed" ? "replay" : r.judge ? "run" : "offline";
   updateNew(false);
+  $("#workers").value = String(Math.min(r.workers || 1, state.max_workers || 1, r.units));
+  updateWorkerHelp();
   $("#scope").insertAdjacentHTML(
     "beforebegin",
-    `<div class="note">已沿用基准的范围、运行方式和 Top K 策略。基准提炼模型为 ${esc(r.extractor)}${
+    `<div class="note">已沿用基准的范围、运行方式和 Top K 策略。${r.reasoning ? `已预填推理模式「${esc(reasoningLabel(mode, state.models.extractor.reasoning_modes))}」。` : ""}基准提炼模型为 ${esc(r.extractor)}${
       r.judge ? "，裁判为 " + esc(r.judge) : ""
     }。本次使用当前模型配置，请在启动前核对。</div>`,
   );
@@ -519,6 +611,8 @@ async function onBenchmarkClick(action, { id, key, n, j }) {
     else drawBenchmarks();
     return;
   }
+  if (action === "benchUnits") return showUnits(r);
+  if (action === "benchCoverage") return showCoverage(r);
   if (action === "benchRepeat") return repeatBenchmark(r);
   if (action === "benchPin" || action === "benchUnpin") {
     const removing = action === "benchUnpin";

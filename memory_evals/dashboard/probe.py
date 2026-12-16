@@ -94,14 +94,28 @@ def probe_models(role, cfg, secret):
     results = []
     for tier in tiers:
         start = perf_counter()
+        client = None
         try:
             client = _client(role, cfg, secret)
+            extra = {}
+            if role == "extractor":
+                from octop_memory.ports import llm
+
+                if (
+                    hasattr(llm, "policy_for")
+                    and getattr(client, "supports_memory_reasoning", None) is True
+                ):
+                    client.memory_reasoning = cfg.get("reasoning", "inherit")
+                    extra["memory_policy"] = llm.policy_for(
+                        client, "candidate" if tier == "light" else "page"
+                    )
             output = client.call_llm(
                 PROMPTS[role],
                 tier=tier,
                 response_format="json",
                 max_tokens=128,
                 temperature=0,
+                **extra,
             )
             ok = _valid(role, output)
             message = (
@@ -118,6 +132,17 @@ def probe_models(role, cfg, secret):
         ) as exc:
             ok = False
             message = _failure(exc, cfg["provider"])
+        policy = getattr(client, "last_reasoning", None)
+        usage = getattr(client, "last_usage", None)
+        if isinstance(policy, dict):
+            status = policy["status"]
+            message += {
+                "sent": f" 已请求推理档位 {policy['requested']}。",
+                "unsupported": " 模型未匹配推理控制参数，沿用服务商默认值。",
+                "provider_default": " 已沿用服务商默认推理设置。",
+            }[status]
+            if isinstance(usage, dict) and usage.get("reasoning_tokens") is not None:
+                message += f" 服务商报告推理 {usage['reasoning_tokens']} tokens。"
         results.append(
             dict(
                 tier=tier,

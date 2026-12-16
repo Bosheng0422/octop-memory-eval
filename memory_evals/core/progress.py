@@ -2,17 +2,42 @@
 
 import json
 import os
+import sys
 from collections import Counter
 from functools import lru_cache
 from itertools import islice
 
+MAX_WORKERS = 8
 PREFIX = "@memory-eval "
+# Set only in isolated replay processes, never in the dashboard or the parent.
+_worker_unit = None
+_worker_session = 0
+
+
+def begin_worker(unit):
+    global _worker_unit, _worker_session
+    _worker_unit, _worker_session = unit, 0
+
+
 ENABLED = os.environ.get("MEMORY_EVAL_PROGRESS") == "1"
 
 
 def emit(event, **numbers):
-    if ENABLED:
-        print(PREFIX + json.dumps([event, numbers], separators=(",", ":")), flush=True)
+    global _worker_session
+    if not ENABLED:
+        return
+    if _worker_unit is not None:
+        if event == "ingest":
+            _worker_session = numbers["session"]
+        numbers.update(worker_unit=_worker_unit, worker_session=_worker_session)
+    line = PREFIX + json.dumps([event, numbers], separators=(",", ":"))
+    if _worker_unit is not None:
+        # A single short write to the dashboard pipe keeps different processes'
+        # numeric events intact (including model events from the metering layer).
+        os.write(1, (line + "\n").encode())
+    else:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
 
 
 def workload(folder, limit=0):

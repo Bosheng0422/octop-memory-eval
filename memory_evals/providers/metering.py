@@ -32,7 +32,16 @@ def normalize_usage(raw: Any) -> dict[str, int] | None:
     if not isinstance(prompt, int) or not isinstance(completion, int):
         return None
     total = raw.get("total_tokens")
+    details = raw.get("completion_tokens_details") or raw.get("output_tokens_details")
+    reasoning = raw.get("reasoning_tokens")
+    if isinstance(details, dict):
+        reasoning = details.get("reasoning_tokens", reasoning)
     return {
+        **(
+            {"reasoning_tokens": reasoning}
+            if type(reasoning) is int and reasoning >= 0
+            else {}
+        ),
         "prompt_tokens": prompt,
         "completion_tokens": completion,
         "total_tokens": total if isinstance(total, int) else prompt + completion,
@@ -55,9 +64,22 @@ class UsageAccumulator:
         self.errors = 0
         self.prompt_tokens = 0
         self.completion_tokens = 0
+        self.reasoning_tokens = 0
+        self.reasoning_reported_calls = 0
         self.total_tokens = 0
         self.usage_missing_calls = 0
         self.latencies_ms: list[float] = []
+        self.by_reasoning: dict[str, UsageAccumulator] = {}
+
+    def _bucket(self, key: str) -> UsageAccumulator:
+        # Only called under the parent lock. Group counters are independent
+        # of the run total, so reasoning never gets charged twice.
+        if key not in self.by_reasoning:
+            self.by_reasoning[key] = UsageAccumulator(
+                input_price_per_1m=self.input_price_per_1m,
+                output_price_per_1m=self.output_price_per_1m,
+            )
+        return self.by_reasoning[key]
 
     def record(
         self,
@@ -65,9 +87,17 @@ class UsageAccumulator:
         latency_ms: float,
         usage: dict[str, int] | None = None,
         error_occurred: bool = False,
+        reasoning: dict[str, Any] | None = None,
     ) -> None:
         norm = normalize_usage(usage)
         with self._lock:
+            if reasoning:
+                key = "/".join(
+                    reasoning[field] for field in ("stage", "requested", "status")
+                )
+                self._bucket(key).record(
+                    latency_ms=latency_ms, usage=norm, error_occurred=error_occurred
+                )
             self.calls += 1
             if error_occurred:
                 self.errors += 1
@@ -77,7 +107,42 @@ class UsageAccumulator:
             else:
                 self.prompt_tokens += norm["prompt_tokens"]
                 self.completion_tokens += norm["completion_tokens"]
+                if "reasoning_tokens" in norm:
+                    self.reasoning_tokens += norm["reasoning_tokens"]
+                    self.reasoning_reported_calls += 1
                 self.total_tokens += norm["total_tokens"]
+
+    def snapshot(self) -> dict[str, Any]:
+        """Keep raw latency samples so a run's percentiles are computed only once."""
+        with self._lock:
+            return dict(
+                calls=self.calls,
+                errors=self.errors,
+                prompt_tokens=self.prompt_tokens,
+                completion_tokens=self.completion_tokens,
+                reasoning_tokens=self.reasoning_tokens,
+                reasoning_reported_calls=self.reasoning_reported_calls,
+                total_tokens=self.total_tokens,
+                usage_missing_calls=self.usage_missing_calls,
+                latencies_ms=list(self.latencies_ms),
+                by_reasoning={
+                    key: group.snapshot() for key, group in self.by_reasoning.items()
+                },
+            )
+
+    def merge(self, other: dict[str, Any]) -> None:
+        with self._lock:
+            for key, group in other.get("by_reasoning", {}).items():
+                self._bucket(key).merge(group)
+            self.calls += other["calls"]
+            self.errors += other["errors"]
+            self.prompt_tokens += other["prompt_tokens"]
+            self.completion_tokens += other["completion_tokens"]
+            self.reasoning_tokens += other.get("reasoning_tokens", 0)
+            self.reasoning_reported_calls += other.get("reasoning_reported_calls", 0)
+            self.total_tokens += other["total_tokens"]
+            self.usage_missing_calls += other["usage_missing_calls"]
+            self.latencies_ms.extend(other["latencies_ms"])
 
     def cost_usd(self) -> float:
         cost = (self.prompt_tokens / 1_000_000.0) * self.input_price_per_1m + (
@@ -89,10 +154,24 @@ class UsageAccumulator:
         with self._lock:
             ordered = sorted(self.latencies_ms)
             return {
+                **(
+                    {
+                        "by_reasoning": {
+                            key: group.summary()
+                            for key, group in self.by_reasoning.items()
+                        }
+                    }
+                    if self.by_reasoning
+                    else {}
+                ),
                 "calls": self.calls,
                 "errors": self.errors,
                 "prompt_tokens": self.prompt_tokens,
                 "completion_tokens": self.completion_tokens,
+                "reasoning_tokens": self.reasoning_tokens
+                if self.reasoning_reported_calls
+                else None,
+                "reasoning_reported_calls": self.reasoning_reported_calls,
                 "total_tokens": self.total_tokens,
                 "usage_missing_calls": self.usage_missing_calls,
                 "cost_usd": self.cost_usd(),
@@ -159,7 +238,11 @@ class MeteredLLMClient:
                     options[key] = default
         start = time.perf_counter()
         self.last_usage = None
-        emit("request")
+        limit = options.get("max_tokens")
+        emit(
+            "request",
+            **({"max_tokens": limit} if type(limit) is int and limit > 0 else {}),
+        )
         ok = False
         try:
             text = self._inner.call_llm(prompt, **options)
@@ -169,14 +252,20 @@ class MeteredLLMClient:
             elapsed = (time.perf_counter() - start) * 1000.0
             usage = normalize_usage(getattr(self._inner, "last_usage", None))
             self.last_usage = usage
-            self.accumulator.record(
-                latency_ms=elapsed, usage=usage, error_occurred=not ok
-            )
             reason = getattr(self._inner, "last_finish_reason", None)
+            policy = getattr(self._inner, "last_reasoning", None)
+            if not isinstance(policy, dict) or not all(
+                isinstance(policy.get(k), str) for k in ("stage", "requested", "status")
+            ):
+                policy = None
+            self.accumulator.record(
+                latency_ms=elapsed, usage=usage, error_occurred=not ok, reasoning=policy
+            )
             if self._records is not None:
                 self._records.append(
                     dict(
                         tier=options.get("tier", "light"),
+                        **({"reasoning": policy} if isinstance(policy, dict) else {}),
                         max_tokens=options.get("max_tokens"),
                         temperature=options.get("temperature"),
                         response_format=options.get("response_format", "text"),
@@ -192,6 +281,13 @@ class MeteredLLMClient:
             emit(
                 "response",
                 ms=round(elapsed),
+                **{
+                    k: v
+                    for k, v in (usage or {}).items()
+                    if k in ("completion_tokens", "reasoning_tokens")
+                    and type(v) is int
+                    and v >= 0
+                },
                 error=int(not ok),
                 truncated=int(reason == "length"),
             )

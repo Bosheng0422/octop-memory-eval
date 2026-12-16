@@ -183,6 +183,56 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(after[2]["trace"]["active_atom_count"], 1)
         self.assertEqual(read(self.dest / "manifest.json")["resumed_from"]["unit"], 2)
 
+    def test_resume_rejects_mixed_reasoning_settings_before_dispatch(self):
+        from dataclasses import replace
+
+        from octop_memory.service import MemoryService
+
+        if not getattr(MemoryService, "supports_memory_reasoning", False):
+            self.skipTest("requires memory policy")
+        self.spec = replace(self.spec, reasoning="high")
+        self.run_replay(self.source)
+        self.assertEqual(
+            json.loads((self.source / "resume.json").read_text())["model"]["reasoning"],
+            "high",
+        )
+        self.spec = replace(self.spec, reasoning="inherit")
+        with self.assertRaisesRegex(ValueError, "configuration mismatch"):
+            self.run_replay(self.dest, 8)
+        self.assertFalse(self.seen)
+
+    def test_dashboard_resume_reuses_original_reasoning_not_a_browser_override(self):
+        from dataclasses import replace
+
+        from octop_memory.service import MemoryService
+
+        if not getattr(MemoryService, "supports_memory_reasoning", False):
+            self.skipTest("requires memory policy")
+        self.spec = replace(self.spec, reasoning="high")
+        self.run_replay(self.source)
+        app = Dashboard(self.root)
+        app.models["extractor"] = dict(
+            model="hy4", provider="tencent-tokenhub", api_key_env="TOKENHUB_API_KEY"
+        )
+        app.keys["extractor"] = "offline"
+        with (
+            patch("memory_evals.dashboard.jobs.subprocess.Popen") as popen,
+            patch("memory_evals.dashboard.jobs.threading.Thread"),
+        ):
+            new = app.start(
+                dict(
+                    action="resume",
+                    source="runs/source",
+                    from_session=8,
+                    reasoning="off",
+                )
+            )
+        args = popen.call_args.args[0]
+        cfg = json.loads(Path(args[args.index("--model-config") + 1]).read_text())
+        self.assertEqual(new["reasoning"], "high")
+        self.assertEqual(cfg["extractor"]["reasoning"], "high")
+        self.assertNotIn("reasoning", app.models["extractor"])
+
     def test_rejects_mismatches_before_new_extraction(self):
         self.run_replay(self.source)
         with self.assertRaisesRegex(ValueError, "configuration mismatch"):

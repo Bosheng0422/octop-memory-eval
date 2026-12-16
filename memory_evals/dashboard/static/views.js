@@ -1,3 +1,7 @@
+const budgetLabel = (budget) =>
+  budget?.mode === "auto"
+    ? "自动调整（短输入起始 " + num(budget.seed_tokens) + " tokens）"
+    : num(budget?.max_tokens) + " tokens";
 const canRun = (d) => d.ready && d.mode !== "task";
 const field = (label, child, tip = "") =>
   `<label class="field"><span>${esc(label)}</span>${child}${
@@ -158,6 +162,38 @@ function runRows() {
       )
     : '<p class="empty">未找到运行记录</p>';
 }
+const reasoningLabels = {
+  inherit: "继承记忆库",
+  auto: "按阶段自动选择",
+  off: "关闭推理",
+  low: "低强度推理",
+  medium: "中等强度推理",
+  high: "开启推理（高）",
+  provider_default: "服务商默认",
+};
+function reasoningLabel(mode, modes = []) {
+  if (mode === "high" && modes.includes("off") && !modes.includes("low")) return "开启推理";
+  return reasoningLabels[mode] || mode;
+}
+function runReasoning(r) {
+  const mode = r.overrides?.reasoning || r.reasoning;
+  const defaults = r.native_defaults?.reasoning;
+  if (mode && mode !== "inherit") return reasoningLabel(mode);
+  if (defaults) return `继承记忆库（候选 ${reasoningLabel(defaults.candidate)}，情节 ${reasoningLabel(defaults.episode)}）`;
+  return mode ? reasoningLabel(mode) : null;
+}
+function reasoningDetails(usage) {
+  const stages = { candidate: "候选", episode: "情节", promotion: "晋升", page: "页面", digest: "摘要", manual_review: "人工复核" };
+  const status = { sent: "已发送", unsupported: "不支持，未发送", provider_default: "服务商默认" };
+  return Object.entries(usage?.by_reasoning || {}).map(([key, group]) => {
+    const [stage, mode, delivery] = key.split("/");
+    const thinking = group.reasoning_reported_calls ? `${num(group.reasoning_tokens)}（${group.reasoning_reported_calls}/${group.calls} 次上报）` : "未上报";
+    return [
+      `${stages[stage] || stage} · ${mode}（${status[delivery] || delivery}）`,
+      `${num(group.calls)} 次 · 累计 ${(group.total_latency_ms / 1000).toFixed(1)} 秒 · 输出 ${group.usage_missing_calls ? "用量不全" : num(group.completion_tokens)} · 推理 ${thinking}`,
+    ];
+  });
+}
 function metrics() {
   const { run: r, metrics: m } = current;
   const common = [
@@ -168,8 +204,12 @@ function metrics() {
     ["回答模型", r.reader],
     ["裁判模型", r.judge],
     ["Top K", r.k == null ? null : `${r.k}${r.k_source === "octop-memory" ? "（库默认）" : r.k_source === "explicit" ? "（指定）" : ""}`],
-    ["候选与情节输出上限", r.native_defaults ? num(r.native_defaults.extraction_budget.max_tokens) + " tokens" : null],
+    ["候选与情节输出预算", r.native_defaults ? budgetLabel(r.native_defaults.extraction_budget) : null],
     [r.resumed_from ? "本次新增提炼调用" : "提炼模型调用", r.extractor_usage?.calls],
+    ["记忆提炼推理模式", runReasoning(r)],
+    ...reasoningDetails(r.extractor_usage),
+    ["提炼总请求耗时", r.extractor_usage?.total_latency_ms != null ? `${(r.extractor_usage.total_latency_ms / 1000).toFixed(1)} 秒` : null],
+    ["其中推理 tokens", r.extractor_usage?.reasoning_reported_calls ? `${num(r.extractor_usage.reasoning_tokens)}（${num(r.extractor_usage.reasoning_reported_calls)} / ${num(r.extractor_usage.calls)} 次请求已报告）` : null],
     ["提炼请求 P50 / P95", r.extractor_usage?.p50_latency_ms != null ? `${num(r.extractor_usage.p50_latency_ms)} / ${num(r.extractor_usage.p95_latency_ms)} ms` : null],
     ["输入 / 输出 tokens", r.extractor_usage ? `${num(r.extractor_usage.prompt_tokens)} / ${num(r.extractor_usage.completion_tokens)}（${num(r.extractor_usage.usage_missing_calls)} 次用量缺失）` : null],
     ["会话记录", num(current.sessions.length)],
@@ -216,6 +256,9 @@ function metrics() {
       ["候选提炼成功率", ratio(ex.succeeded)],
       ["候选提炼失败率", ratio(ex.failed)],
       ["发生输出截断", ratio(ex.truncated)],
+      ["其中推理耗尽预算", ex.reasoning_exhausted == null ? null : `${num(ex.reasoning_exhausted)} 场`],
+      ["其中提高预算后提炼成功", ex.budget_recovered == null ? null : `${num(ex.budget_recovered)} 场`],
+      ["其中拆分后提炼成功", ex.split_recovered == null ? null : `${num(ex.split_recovered)} 场`],
       ["发生解析异常", ratio(ex.parse_errors)],
       ["情节提炼失败", ex.episode_failures],
       ["页面生成失败", ex.page_failures],
@@ -269,7 +312,7 @@ function modelPage() {
  <div class="note model-note">${icon(
    "info",
    18,
- )}<div>测试连接会用当前填写的配置发送固定样例，不会保存配置或发送评测数据。单独配置重模型时会依次测试两个模型，远程调用可能产生少量费用。<br>保存配置不会调用模型，只影响新任务。API Key 仅在当前服务进程中保留，重启后需重新填写或使用环境变量。</div></div>`;
+ )}<div>测试连接会用当前填写的配置发送固定样例，不会保存配置或发送评测数据。提炼探测使用记忆库默认策略。单独配置重模型时会依次测试两个模型，远程调用可能产生少量费用。<br>保存配置不会调用模型，只影响新任务。${state.models.extractor.key_storage === "file" ? "保存后，手动填写的 API Key 以明文保存在运行面板的机器上（.eval-secrets/dashboard.json），仅当前系统用户可读写。重启后自动读取。环境变量和测试连接中的密钥不会写入文件。" : "当前服务仅暂存 API Key，请在重启前保存密钥。"}</div></div>`;
   for (const role of Object.keys(roleTitle)) modelFields(role);
 }
 function modelFields(role) {
@@ -284,8 +327,10 @@ function modelFields(role) {
   const tip =
     cfg.key_status === "env"
       ? "已读取 " + env
+      : cfg.key_status === "file"
+      ? "已保存到本机文件，留空继续使用。更换服务地址需要重新填写"
       : cfg.key_status === "session"
-      ? "已在当前服务中设置，留空继续使用"
+      ? "仅当前进程可用，留空继续使用"
       : "也可通过 " +
         env +
         " 提供" +
@@ -337,8 +382,8 @@ function modelFields(role) {
           ),
           tip,
         ) +
-        (cfg.key_status === "session"
-          ? `<label class="check"><input type="checkbox" name="${role}_clear_key">清除暂存密钥</label>`
+        (["session", "file"].includes(cfg.key_status)
+          ? `<label class="check"><input type="checkbox" name="${role}_clear_key">${cfg.key_status === "file" ? "清除本机保存的密钥" : "清除暂存密钥"}</label>`
           : ""));
 }
 function modelDraft(role) {
@@ -405,7 +450,9 @@ async function saveModels() {
   const models = await api("models", payload);
   state.models = models;
   if (route() === "models") modelPage();
-  toast("模型配置已保存");
+  toast(Object.values(models).some((cfg) => cfg.key_status === "file")
+    ? "模型配置与密钥已保存到本机"
+    : "模型配置已保存");
 }
 
 let previewTimer,
@@ -421,16 +468,18 @@ function previewScope(d) {
   }
   const limit = Number(field.value);
   const display = (x) => {
-    if (version === previewVersion)
-      slot.textContent = `本次运行　${num(x.units)} 个单元 · ${num(x.sessions)} 场会话 · ${num(
-        x.turns,
-      )} 条消息 · ${num(x.queries)} 道题`;
+    if (version !== previewVersion) return;
+    const ids = x.unit_ids || [];
+    slot.innerHTML = `<div>本次选中 ${num(x.units)} / ${num(d.units)} 个单元 · ${num(x.sessions)} 场会话 · ${num(
+      x.turns,
+    )} 条消息 · ${num(x.queries)} 道题</div>` + (ids.length
+      ? `<details><summary>查看单元 ID${ids.length < x.units ? "（预览前 " + ids.length + " 个）" : ""}</summary>
+        <ol class="unit-ids">${ids.map((id) => `<li>${esc(id)}</li>`).join("")}</ol></details>` : "");
   };
-  if (!limit || limit === d.units) return display({ ...d.counts, units: d.units });
   slot.textContent = "正在统计所选单元的会话数…";
   previewTimer = setTimeout(async () => {
     try {
-      display(await api("plan?dataset=" + encodeURIComponent(d.key) + "&limit=" + limit));
+      display(await api("plan?dataset=" + encodeURIComponent(d.key) + "&limit=" + limit + "&details=1"));
     } catch {
       if (version === previewVersion) slot.textContent = "未能预读范围，请检查本地数据。";
     }
@@ -536,13 +585,20 @@ function progressView(j, controls = true) {
  }</div>`
     : "";
   const extra = [
-    n ? `单元 ${num(j.unit || (reuse ? total.units : 0))} / ${num(total.units)}` : "",
+    j.reasoning ? `提炼推理 · ${esc(reasoningLabel(j.reasoning))}` : "",
+    n ? `已完成单元 ${num(j.units_done ?? (reuse || success ? total.units : 0))} / ${num(total.units)}` : "",
+    j.workers ? `回放并发 ${num(j.workers)}` : "",
+    live && j.active_units?.length ? `正在回放单元 ${j.active_units.join("、")}` : "",
+    j.workers > 1 && n ? `按序写入 ${num(j.sessions)} / ${num(n)} 场` : "",
     total.turns ? `消息 ${num(j.turns || 0)} / ${num(total.turns)}` : "",
-    j.session_messages && j.phase === "extract" ? `本场 ${num(j.session_messages)} 条消息` : "",
+    j.session_messages && !(j.workers > 1) && j.phase === "extract" ? `本场 ${num(j.session_messages)} 条消息` : "",
     j.reused ? `已复用 ${num(j.reused)} 场` : "",
     j.calls ? `模型调用 ${num(j.calls)} 次` : "",
     j.extraction_failed ? `候选提炼失败 ${num(j.extraction_failed)} 场` : "",
     j.truncated ? `截断 ${num(j.truncated)} 场` : "",
+    j.reasoning_exhausted ? `推理耗尽预算 ${num(j.reasoning_exhausted)} 场` : "",
+    j.budget_recovered ? `提高预算后提炼成功 ${num(j.budget_recovered)} 场` : "",
+    j.split_recovered ? `拆分后提炼成功 ${num(j.split_recovered)} 场` : "",
     j.parse_errors ? `解析异常 ${num(j.parse_errors)} 场` : "",
     j.episode_failures ? `情节失败 ${num(j.episode_failures)} 场` : "",
     j.page_failures ? `页面失败 ${num(j.page_failures)} 次` : "",
@@ -554,7 +610,7 @@ function progressView(j, controls = true) {
     j.phase === "grade" && n ? `已核对 ${num(j.scored)} / ${num(n)} 场` : "",
     elapsed ? "用时 " + elapsed : "",
   ].filter(Boolean);
-  const waiting = j.waiting && live ? ` · 已等待 ${duration(Date.now() / 1000 - j.updated)}` : "";
+  const waiting = j.waiting && live && !(j.workers > 1) ? ` · 已等待 ${duration(Date.now() / 1000 - j.updated)}` : "";
   return `<section class="panel job-panel">
  <div class="job-title"><div><h2>${esc(dataset(j.dataset)?.name || j.dataset)} <small>${esc(
    j.resume_session ? `从 ${sid(j.resume_session - 1)} 续跑` : jobActions[j.action],

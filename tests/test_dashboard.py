@@ -199,6 +199,98 @@ class DashboardTests(unittest.TestCase):
         )
         self.assertEqual(request(self.app, "/api/progress?id=runs/../.cache")[0], 400)
 
+    def test_parallel_plan_offline_execution_and_limits(self):
+        prepare_fixture(self.root)
+        folder = self.root / "datasets/prepared/locomo"
+        data = folder / "cases.jsonl"
+        first = json.loads(data.read_text())
+        with data.open("a") as out:
+            for uid in ("another", "last"):
+                print(json.dumps(dict(first, user=uid)), file=out)
+        meta = json.loads((folder / "manifest.json").read_text())
+        meta.update(
+            units=3, counts=dict(queries=3, sessions=3, turns=3), sha256=digest(data)
+        )
+        dump(folder / "manifest.json", meta)
+        url = "/api/plan?dataset=locomo&limit=2&details=1"
+        self.assertEqual(
+            json.loads(request(self.app, url)[1]),
+            dict(
+                dataset_units=3,
+                unit_ids=["user1", "another"],
+                units=2,
+                sessions=2,
+                turns=2,
+                queries=2,
+            ),
+        )
+        opts = dict(
+            action="offline", dataset="locomo", limit=2, k=5, system="full-context"
+        )
+        for n in [0, 9, True, 1.1, "2.0", None]:
+            self.assertEqual(
+                request(self.app, "/api/start", dict(opts, workers=n))[0], 400
+            )
+        rid = self.finish(dict(opts, workers="3"))
+        job = self.app.status()
+        self.assertEqual(
+            (job["units_done"], job["workers"], job["active_units"]), (2, 2, [])
+        )
+        self.assertEqual(
+            (job["sessions"], job["turns"], job["recalled"], job["evaluated"]),
+            (2, 2, 2, 2),
+        )
+        meta = json.loads((self.root / rid / "manifest.json").read_text())
+        self.assertEqual(meta["unit_ids"], ["user1", "another"])
+        self.assertEqual((meta["dataset_units"], meta["workers"]), (3, 2))
+        self.assertEqual(
+            [s["user"] for s in inspect_run(self.root, rid)["sessions"]],
+            meta["unit_ids"],
+        )
+        self.assertIn("单元 2 ·", (self.root / rid / "progress.log").read_text())
+
+    def test_parallel_progress_counts_out_of_order_events_once(self):
+        job = dict(
+            id="parallel",
+            run="runs/parallel",
+            action="replay",
+            status="running",
+            started=1,
+            sessions=0,
+            workers=2,
+        )
+        tracker = Tracker(self.root, job)
+        tracker.event("plan", dict(units=2, sessions=4, turns=6, queries=2))
+
+        def send(event, worker, current, **values):
+            payload = dict(values, worker_unit=worker, worker_session=current)
+            self.assertTrue(
+                tracker.consume("@memory-eval " + json.dumps([event, payload]))
+            )
+
+        for worker, session_no in [(1, 1), (2, 4)]:
+            send("unit", worker, 0, unit=worker)
+            send("ingest", worker, 0, messages=3, session=session_no)
+            send("request", worker, session_no)
+        self.assertEqual(job["active_units"], [1, 2])
+        send("response", 2, 4, ms=50)
+        self.assertTrue(job["waiting"])
+        send("extracted", 2, 4, candidates=1, atoms=1, episodes=0)
+        send("recalled", 2, 4, recalled=2, hits=1)
+        send("flushed", 2, 4, sessions=4, messages=1, turns=1)
+        send("unit_done", 2, 4, unit=2)
+        self.assertEqual(job["active_units"], [1])
+        self.assertEqual(
+            (job["extracted"], job["recalled"], job["sessions"]), (1, 1, 0)
+        )
+        send("response", 1, 1, ms=300)
+        self.assertFalse(job["waiting"])
+        send("extracted", 1, 1, candidates=1, atoms=1, episodes=0)
+        send("flushed", 1, 1, sessions=1, messages=3, turns=3)
+        tracker.event("committed", dict(sessions=1))
+        self.assertEqual((job["extracted"], job["turns"], job["sessions"]), (2, 4, 1))
+        self.assertEqual(job["units_done"], 1)
+
     def test_compact_history_prefix_counts_repeated_byte_offsets(self):
         dump(self.root / "manifest.json", dict(units=3, counts={}))
         (self.root / "history.jsonl").write_text('["a",[{},{}]]\n')
@@ -231,9 +323,23 @@ class DashboardTests(unittest.TestCase):
         tracker = Tracker(self.root, job)
         tracker.event("plan", dict(units=1, sessions=2, turns=3, queries=1))
         tracker.event("ingest", dict(session=1, messages=1))
-        tracker.event("extracted", dict(candidates=2, atoms=1, episodes=0))
+        tracker.event(
+            "extracted",
+            dict(candidates=2, atoms=1, episodes=0, truncated=1, split_recovered=1),
+        )
+        self.assertEqual(
+            (job["truncated"], job["split_recovered"], job["extraction_failed"]),
+            (1, 1, 0),
+        )
+        self.assertIn("截断后拆分提炼成功", job["message"])
         tracker.event("flushed", dict(sessions=1, turns=1))
         tracker.event("ingest", dict(session=2, messages=2))
+        tracker.event("request", {"max_tokens": 4096})
+        self.assertIn("输出上限 4096", job["message"])
+        tracker.event(
+            "response", {"ms": 130, "completion_tokens": 2048, "reasoning_tokens": 1720}
+        )
+        self.assertIn("其中推理 1720", job["message"])
         tracker.event("request", {})
         self.assertTrue(job["waiting"])
         tracker.finish(
@@ -332,7 +438,16 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(env["EVAL_JUDGE_API_KEY"], "secret-judge")
         self.assertNotIn("EVAL_EXTRACTOR_API_KEY", env)
         self.assertNotIn("secret-", str(frozen))
-        self.assertEqual(Dashboard(self.root).config()["judge"]["key_status"], "")
+        restored = Dashboard(self.root)
+        self.assertEqual(restored.config()["judge"]["key_status"], "file")
+        self.assertEqual(
+            restored._env(["judge"])[0]["EVAL_JUDGE_API_KEY"], "secret-judge"
+        )
+        self.assertNotIn(b"secret-", request(restored, "/api/state")[1])
+        self.assertEqual(request(restored, "/.eval-secrets/dashboard.json")[0], 404)
+        if os.name == "posix":
+            self.assertEqual(restored.key_file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(restored.key_file.parent.stat().st_mode & 0o777, 0o700)
         os.environ.update(
             EVAL_JUDGE_API_KEY="env-secret",
             EVAL_JUDGE_BASE_URL="https://example.test/v1",
@@ -341,6 +456,79 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(self.app.save(cfg)["judge"]["key_status"])
         with self.assertRaisesRegex(ValueError, "API Key"):
             self.app._env(["judge"])
+
+    def test_save_rotate_clear_and_env_only_survive_restart(self):
+        cfg = {
+            r: dict(provider="tencent-tokenhub", model="hy4", api_key="fake-" + r)
+            for r in ("judge", "extractor")
+        }
+        self.app.save(cfg)
+        cfg["extractor"].update(api_key="", model="hy4-flash")
+        cfg["judge"].update(api_key="rotated")
+        Dashboard(self.root).save(cfg)
+        restarted = Dashboard(self.root)
+        env, frozen = restarted._env(["extractor", "judge"])
+        self.assertEqual(env["EVAL_EXTRACTOR_API_KEY"], "fake-extractor")
+        self.assertEqual(env["EVAL_JUDGE_API_KEY"], "rotated")
+        self.assertNotIn("rotated", str(frozen))
+        self.assertNotIn("fake-judge", restarted.key_file.read_text())
+        cfg["judge"].update(api_key="", clear_key=True)
+        restarted.save(cfg)
+        self.assertEqual(Dashboard(self.root).config()["judge"]["key_status"], "")
+        self.assertNotIn("rotated", restarted.key_file.read_text())
+        cfg["extractor"] = dict(provider="ollama", model="local")
+        os.environ["TOKENHUB_API_KEY"] = "env-only"
+        restarted.save(cfg)
+        self.assertFalse(restarted.key_file.exists())
+        self.assertEqual(Dashboard(self.root).config()["judge"]["key_status"], "env")
+        self.assertNotIn("env-only", restarted.file.read_text())
+
+    def test_credential_binding_and_rollback(self):
+        cfg = {
+            r: dict(
+                provider="openai-compat",
+                model=r,
+                base_url="https://one.example/v1",
+                api_key="old-value",
+            )
+            for r in ("judge", "extractor")
+        }
+        self.app.save(cfg)
+        cfg["judge"]["api_key"] = "other-value"
+        with patch("memory_evals.dashboard.jobs._write", side_effect=OSError("full")):
+            self.assertEqual(request(self.app, "/api/models", cfg)[0], 500)
+        self.assertEqual(Dashboard(self.root)._key("judge"), "old-value")
+        public = json.loads(self.app.file.read_text())
+        public["judge"]["base_url"] = "https://different.example/v1"
+        self.app.file.write_text(json.dumps(public))
+        self.assertFalse(Dashboard(self.root)._key("judge"))
+        self.assertEqual(Dashboard(self.root)._key("extractor"), "old-value")
+
+    @unittest.skipUnless(os.name == "posix", "requires Unix permission bits")
+    def test_unsafe_file_or_symlink_is_rejected(self):
+        cfg = {
+            r: dict(provider="tencent-tokenhub", model="hy4", api_key="sample-key")
+            for r in ("extractor", "judge")
+        }
+        self.app.save(cfg)
+        path = self.app.key_file
+        path.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "权限"):
+            Dashboard(self.root)
+        path.chmod(0o600)
+        path.write_text("invalid sample-key")
+        with self.assertRaises(ValueError) as error:
+            Dashboard(self.root)
+        self.assertNotIn("sample-key", str(error.exception))
+        path.unlink()
+        target = self.root / "unrelated"
+        target.write_text("unchanged")
+        path.symlink_to(target)
+        with self.assertRaisesRegex(ValueError, "链接"):
+            Dashboard(self.root)
+        with self.assertRaisesRegex(ValueError, "链接"):
+            self.app.save(cfg)
+        self.assertEqual(target.read_text(), "unchanged")
 
     def test_loopback_guard_static_files_and_job_validation(self):
         for asset in ASSETS:
@@ -446,7 +634,8 @@ class DashboardTests(unittest.TestCase):
         self.assertIn(b"401", raw)
         self.assertNotIn(b"saved-judge", raw)
         self.assertNotIn(b"private response", raw)
-        self.assertEqual(self.app.config()["judge"]["key_status"], "session")
+        self.assertEqual(self.app.config()["judge"]["key_status"], "file")
+        self.assertEqual(Dashboard(self.root)._key("judge"), "saved-judge")
 
     @patch("memory_evals.providers.ollama.urlopen")
     def test_probe_rejects_invalid_output_and_does_not_retry(self, send):
@@ -461,6 +650,87 @@ class DashboardTests(unittest.TestCase):
         send.assert_called_once()
         self.assertFalse(check["ok"])
         self.assertIn("30", check["message"])
+
+    def test_reasoning_is_scoped_to_one_run_and_never_saved_with_credentials(self):
+        from octop_memory.service import MemoryService
+
+        from memory_evals.providers.config import resolve_model_spec
+
+        draft = dict(
+            role="extractor",
+            provider="tencent-tokenhub",
+            model="hy4",
+            reasoning="high",
+            api_key="offline-key",
+        )
+        os.environ["TOKENHUB_API_KEY"] = "offline-key"
+        if not getattr(MemoryService, "supports_memory_reasoning", False):
+            with self.assertRaises(ValueError):
+                self.app.probe(draft)
+            return
+        stub = dict(
+            choices=[
+                dict(finish_reason="stop", message=dict(content='{"candidates":[]}'))
+            ],
+            usage=dict(
+                prompt_tokens=7,
+                completion_tokens=40,
+                completion_tokens_details=dict(reasoning_tokens=32),
+            ),
+        )
+        with patch(
+            "memory_evals.providers.tencent.TencentTokenHubClient._request",
+            return_value=stub,
+        ) as send:
+            check = self.app.probe(draft)["checks"][0]
+        self.assertTrue(check["ok"])
+        self.assertIn("32 tokens", check["message"])
+        self.assertEqual(send.call_args.args[1]["thinking"], {"type": "enabled"})
+        self.app.save(
+            {"extractor": draft, "judge": dict(model="local", provider="ollama")}
+        )
+        restored = Dashboard(self.root)
+        _, config = restored._env(["extractor"])
+        self.assertEqual(
+            resolve_model_spec("extractor", file_config=config).reasoning, "inherit"
+        )
+        self.assertNotIn(
+            "reasoning", json.loads(restored.file.read_text())["extractor"]
+        )
+        self.assertNotIn("reasoning", restored.config()["judge"])
+        self.assertNotIn("reasoning_modes", restored.config()["judge"])
+        modes = restored.config()["extractor"]["reasoning_modes"]
+        self.assertIn("high", modes)
+        self.assertNotIn("low", modes)
+        prepare_fixture(self.root)
+        data = dict(action="replay", system="octop", dataset="locomo", limit=1)
+        with (
+            patch("memory_evals.dashboard.jobs.subprocess.Popen") as popen,
+            patch("memory_evals.dashboard.jobs.threading.Thread"),
+        ):
+            with self.assertRaises(ValueError):
+                restored.start(dict(data, reasoning="low"))
+            popen.assert_not_called()
+            for mode in ["high", "off", "provider_default", None]:
+                job = restored.start(dict(data, reasoning=mode) if mode else data)
+                args = popen.call_args.args[0]
+                frozen = json.loads(
+                    Path(args[args.index("--model-config") + 1]).read_text()
+                )
+                self.assertEqual(
+                    resolve_model_spec("extractor", file_config=frozen).reasoning,
+                    mode or "inherit",
+                )
+                self.assertEqual(job["reasoning"], mode or "inherit")
+                self.assertNotIn("reasoning", restored.models["extractor"])
+                restored.process = None
+            job = restored.start(dict(data, system="full-context", reasoning="high"))
+            self.assertNotIn("reasoning", job)
+            args = popen.call_args.args[0]
+            self.assertNotIn(
+                "extractor",
+                json.loads(Path(args[args.index("--model-config") + 1]).read_text()),
+            )
 
     @patch("memory_evals.providers.tencent._connection")
     def test_probe_tokenhub_checks_judge_response(self, connect):

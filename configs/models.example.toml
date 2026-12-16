@@ -10,6 +10,7 @@ provider = "ollama"
 model = "qwen3:4b"
 constrain_ids = false
 # 提炼的 temperature、max_tokens 由 octop-memory 决定。
+# reasoning = "inherit"  # 继承库默认。支持推理控制的新版本可指定 off 或 provider_default。
 
 [reader]
 provider = "ollama"

@@ -52,6 +52,7 @@ def build_client(
             json_schema=schema,
             native=native,
         )
+        inner.memory_reasoning = spec.reasoning
         return MeteredLLMClient(inner, spec=spec) if metered else inner
 
     if spec.provider == "tencent-tokenhub":
@@ -66,6 +67,7 @@ def build_client(
             json_schema=schema,
             native=native,
         )
+        inner.memory_reasoning = spec.reasoning
         return MeteredLLMClient(inner, spec=spec) if metered else inner
 
     if spec.provider == "openai-compat":
@@ -82,6 +84,7 @@ def build_client(
         transport = openai_transport_defaults() if native else {}
         transport["timeout_seconds"] = spec.timeout_seconds
         inner = MeteredOpenAICompatClient(
+            native=native,
             base_url=url,
             model=spec.model,
             model_heavy=spec.model_heavy,
@@ -92,6 +95,7 @@ def build_client(
             default_max_tokens=None if native else spec.max_tokens,
             **transport,
         )
+        inner.memory_reasoning = spec.reasoning
         return MeteredLLMClient(inner, spec=spec) if metered else inner
 
     raise ValueError("Use ollama for --constrain-ids or choose a supported provider")

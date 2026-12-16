@@ -13,6 +13,8 @@ def failure_kind(reason):
     if not reason:
         return None
     text = reason.lower()
+    if "reasoning_budget_exhausted" in text:
+        return "reasoning_exhausted"
     status = re.search(r"\bHTTP(?: Error)? (\d{3})\b", reason)
     if status:
         return f"HTTP {status[1]}"
@@ -46,6 +48,6 @@ def extract_session(runtime, session_id, client):
         episode["failure_reason"] = failure_kind(episode.get("failure_reason"))
     # A truncated/invalid answer is a measured model outcome. Keep captured raw
     # events and the original question cutoff, even when no candidate was saved.
-    if result["failure_reason"] not in (None, "length", "parse"):
+    if result["failure_reason"] not in (None, "length", "parse", "reasoning_exhausted"):
         raise ExtractionUnavailable(result)
     return result

@@ -23,5 +23,12 @@ setup-personamem: setup
 	"$(PY)" scripts/prepare_personamem.py
 
 PORT ?= 8771
+# An optional local wheel overlay is shared by the dashboard and its workers.
+# Do not change the pinned CLI or the environment checked by make doctor.
+DASHBOARD_ENGINE ?= $(VENV)/dashboard-engine
+ifneq ($(wildcard $(DASHBOARD_ENGINE)/octop_memory/__init__.py),)
+dashboard: export PYTHONPATH := $(abspath $(DASHBOARD_ENGINE))$(if $(PYTHONPATH),:$(PYTHONPATH))
+endif
 dashboard:
+	@"$(PY)" -c 'import octop_memory; print("Dashboard · octop-memory", octop_memory.__version__)'
 	"$(PY)" -m memory_evals dashboard --port $(PORT)

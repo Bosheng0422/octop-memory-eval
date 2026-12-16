@@ -67,14 +67,22 @@ class Tracker:
         self.job = job
         self.folder = root / job["run"]
         self.buffer = []
+        self.session_calls = {}
+        self.inflight = 0
+        self.worker_unit = None
         self.last_write = 0
         job.update(
             phase="prepare",
+            units_done=0,
+            active_units=[],
             total={},
             turns=0,
             extracted=0,
             extraction_failed=0,
             truncated=0,
+            reasoning_exhausted=0,
+            budget_recovered=0,
+            split_recovered=0,
             parse_errors=0,
             episode_failures=0,
             page_failures=0,
@@ -100,6 +108,10 @@ class Tracker:
         now = time.time()
         if phase and phase != job["phase"]:
             job.update(phase=phase, waiting=False)
+        if self.worker_unit is not None:
+            message = f"单元 {self.worker_unit} · {message}"
+        if job.get("workers", 1) > 1:
+            job["waiting"] = self.inflight > 0
         job.update(message=message, updated=now)
         stamp = datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
         line = f"{stamp}  {ACTIONS[job['action']]}  {message}"
@@ -148,7 +160,11 @@ class Tracker:
                 and isinstance(values, dict)
                 and all(type(x) is int and x >= 0 for x in values.values())
             ):
-                self.event(event, values)
+                self.worker_unit = values.get("worker_unit")
+                try:
+                    self.event(event, values)
+                finally:
+                    self.worker_unit = None
         except (ValueError, TypeError, KeyError, IndexError):
             pass
         return True
@@ -156,7 +172,7 @@ class Tracker:
     def event(self, event, x):
         j = self.job
         total = j["total"]
-        s = j.get("session", 0)
+        s = x.get("worker_session", j.get("session", 0))
         n = total.get("sessions", "—")
         q = total.get("queries", "—")
         if event == "planning":
@@ -167,6 +183,7 @@ class Tracker:
             if event == "scoring":
                 j.update(
                     extracted=x["sessions"],
+                    units_done=x["units"],
                     sessions=x["sessions"],
                     turns=x["turns"],
                     recalled=x["queries"],
@@ -178,9 +195,17 @@ class Tracker:
             self.record("校验数据文件与来源哈希")
         elif event == "unit":
             j["unit"] = x["unit"]
+            j["active_units"] = sorted([*j["active_units"], x["unit"]])
             self.record(
                 f"初始化第 {x['unit']} / {total['units']} 个单元的记忆库", "extract"
             )
+        elif event == "unit_done":
+            j["units_done"] += 1
+            j["active_units"] = [u for u in j["active_units"] if u != x["unit"]]
+            self.session_calls.pop(x["unit"], None)
+            self.record(f"单元已完成 {j['units_done']} / {total['units']}", force=True)
+        elif event == "committed":
+            j["sessions"] = x["sessions"]
         elif event == "reused":
             j.update(
                 sessions=x["sessions"],
@@ -193,6 +218,9 @@ class Tracker:
             j["extraction_failed"] += x.get("failed", 0)
             for name in (
                 "truncated",
+                "reasoning_exhausted",
+                "budget_recovered",
+                "split_recovered",
                 "parse_errors",
                 "episode_failures",
                 "page_failures",
@@ -208,6 +236,7 @@ class Tracker:
                 True,
             )
         elif event == "ingest":
+            self.session_calls[self.worker_unit] = 0
             j.update(
                 session=x["session"],
                 session_messages=x["messages"],
@@ -220,6 +249,7 @@ class Tracker:
         elif event == "extract":
             self.record(f"第 {s} / {n} 场 · 已捕获原始消息，开始提炼与晋升", "extract")
         elif event == "request":
+            self.inflight += 1
             j["calls"] += 1
             j["waiting"] = True
             if j["phase"] == "grade":
@@ -230,23 +260,37 @@ class Tracker:
                 )
                 self.record(target + " · 等待裁判模型返回")
             else:
-                j["session_calls"] = j.get("session_calls", 0) + 1
+                j["session_calls"] = self.session_calls.get(self.worker_unit, 0) + 1
+                self.session_calls[self.worker_unit] = j["session_calls"]
                 self.record(
                     f"第 {s} / {n} 场 · 等待提炼模型返回，本场第 {j['session_calls']} 次调用"
+                    + (
+                        f" · 输出上限 {x['max_tokens']} tokens"
+                        if x.get("max_tokens")
+                        else ""
+                    )
                 )
         elif event == "response":
-            j["waiting"] = False
+            self.inflight = max(0, self.inflight - 1)
+            j["waiting"] = self.inflight > 0
             result = (
                 "输出被截断"
                 if x.get("truncated")
                 else ("调用失败" if x.get("error") else "模型已响应")
             )
+            if x.get("completion_tokens") is not None:
+                result += f" · 输出 {x['completion_tokens']} tokens"
+            if x.get("reasoning_tokens") is not None:
+                result += f" · 其中推理 {x['reasoning_tokens']} tokens"
             self.record(f"{result} · 耗时 {x['ms'] / 1000:.1f} 秒")
         elif event == "extracted":
-            j["extracted"] = s
+            j["extracted"] = j["extracted"] + 1 if self.worker_unit else s
             j["extraction_failed"] += x.get("failed", 0)
             for name in (
                 "truncated",
+                "reasoning_exhausted",
+                "budget_recovered",
+                "split_recovered",
                 "parse_errors",
                 "episode_failures",
                 "page_failures",
@@ -256,7 +300,16 @@ class Tracker:
                 label
                 for key, label in (
                     ("failed", "候选提炼失败，保留原始事件"),
-                    ("truncated", "输出截断"),
+                    (
+                        "truncated",
+                        "推理耗尽输出预算，已停止该阶段重试"
+                        if x.get("reasoning_exhausted")
+                        else "截断后拆分提炼成功"
+                        if x.get("split_recovered")
+                        else "提高预算后提炼成功"
+                        if x.get("budget_recovered")
+                        else "输出截断",
+                    ),
                     ("parse_errors", "解析异常"),
                     ("episode_failures", "情节提炼失败"),
                     ("page_failures", "页面生成失败"),
@@ -272,16 +325,22 @@ class Tracker:
         elif event == "recall":
             self.record(f"第 {x['question']} / {q} 题 · 正在召回上下文", "recall")
         elif event == "recalled":
-            j["recalled"] = x["recalled"]
+            j["recalled"] = j["recalled"] + 1 if self.worker_unit else x["recalled"]
             self.record(
                 f"第 {x['recalled']} / {q} 题 · 召回 {x['hits']} 个片段", "recall"
             )
         elif event == "flushed":
-            j.update(sessions=x["sessions"], turns=x["turns"])
+            if self.worker_unit:
+                j["turns"] += x["messages"]
+            else:
+                j.update(sessions=x["sessions"], turns=x["turns"])
             self.record(
-                f"已写入第 {s} / {n} 场 · 累计处理 {x['turns']} 条消息", force=True
+                ("已回放" if self.worker_unit else "已写入")
+                + f"第 {s} / {n} 场 · 累计处理 {j['turns']} 条消息",
+                force=not self.worker_unit,
             )
         elif event == "replayed":
+            j.update(sessions=n, units_done=total["units"], active_units=[])
             self.record(f"已保存全部 {n} 场回放与 {q} 道题的召回结果", "recall", True)
         elif event == "storage":
             j["in_question"] = False
@@ -303,7 +362,8 @@ class Tracker:
 
     def finish(self, code, last):
         j = self.job
-        j.update(ended=time.time(), waiting=False)
+        self.inflight = 0
+        j.update(ended=time.time(), waiting=False, active_units=[])
         if j["status"] == "stopping":
             j["status"] = "cancelled"
             message = "已停止，保留已写入的文件"

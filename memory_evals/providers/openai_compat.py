@@ -9,14 +9,16 @@ import time
 from typing import Any, Literal
 from urllib import error, request
 
+from octop_memory.ports import llm
 from octop_memory.ports.llm import LLMClientError, LLMTier
 
 from .metering import normalize_usage
+from .reasoning import ReasoningAdapter
 
 _RETRYABLE_HTTP_STATUS = {408, 429, 500, 502, 503, 504}
 
 
-class MeteredOpenAICompatClient:
+class MeteredOpenAICompatClient(ReasoningAdapter):
     """OpenAI-compatible client supporting json_schema, heavy tier, and token usage."""
 
     def __init__(
@@ -33,6 +35,7 @@ class MeteredOpenAICompatClient:
         retry_backoff_seconds: float = 1.0,
         default_temperature: float | None = None,
         default_max_tokens: int | None = None,
+        native: bool = False,
     ) -> None:
         if not base_url:
             raise LLMClientError("MeteredOpenAICompatClient: base_url is required")
@@ -45,6 +48,10 @@ class MeteredOpenAICompatClient:
             "heavy": model_heavy or model,
         }
         self._json_schema = json_schema
+        # Mirror the loaded library. 1.0.8 still hands partial text to its parser.
+        self._length_error = (
+            getattr(llm, "LLMOutputLimitError", None) if native else None
+        )
         self._timeout = float(timeout_seconds)
         self._max_retries = max(0, int(max_retries))
         self._backoff = float(retry_backoff_seconds)
@@ -69,6 +76,7 @@ class MeteredOpenAICompatClient:
         max_tokens: int | None = None,
         temperature: float | None = None,
         response_format: Literal["text", "json"] = "text",
+        memory_policy: Any = None,
     ) -> str:
         messages: list[dict[str, str]] = []
         if system:
@@ -80,6 +88,7 @@ class MeteredOpenAICompatClient:
             "messages": messages,
             "stream": False,
         }
+        body.update(self.reasoning_body(body["model"], memory_policy))
         eff_temp = self._default_temperature if temperature is None else temperature
         if eff_temp is not None:
             body["temperature"] = float(eff_temp)
@@ -125,6 +134,13 @@ class MeteredOpenAICompatClient:
                     excerpt = ""
                 if self._api_key and self._api_key in excerpt:
                     excerpt = excerpt.replace(self._api_key, "[REDACTED]")
+                if self._length_error and self._length_error.matches_gateway_response(
+                    exc.code, excerpt
+                ):
+                    self.last_finish_reason = "length"
+                    raise self._length_error(
+                        "OpenAICompatClient: finish_reason=length"
+                    ) from exc
                 last_error = LLMClientError(
                     f"OpenAICompatClient: HTTP {exc.code} from {url}: {exc.reason}. "
                     f"Response body excerpt: {excerpt!r}"
@@ -169,13 +185,13 @@ class MeteredOpenAICompatClient:
                 choice.get("finish_reason") if isinstance(choice, dict) else None
             )
             self.last_usage = normalize_usage(payload.get("usage"))
+            if self._length_error and self.last_finish_reason == "length":
+                raise self._length_error("OpenAICompatClient: finish_reason=length")
             content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMClientError(
                 f"OpenAICompatClient: unexpected response shape: {payload!r}"
             ) from exc
-        # Match OpenAICompatClient: return content to Octop's parser. The
-        # observer records length independently, even on a successful retry.
         if not isinstance(content, str):
             raise LLMClientError(
                 f"OpenAICompatClient: message.content is not a string: {content!r}"
