@@ -19,11 +19,19 @@ def recall_limit(mode="recall"):
 
 def extraction_budget():
     configured = config.DEFAULT_EXTRACTION_CFG["max_tokens"]
+    adaptive = configured in (None, "auto") and getattr(
+        MemoryService, "supports_adaptive_extraction", False
+    )
     return {
         "source": "octop-memory",
-        "max_tokens": llm.DEFAULT_EXTRACT_MAX_TOKENS
-        if configured is None
-        else configured,
+        **(
+            {"mode": "auto", "seed_tokens": llm.DEFAULT_EXTRACT_MAX_TOKENS}
+            if adaptive
+            else {}
+        ),
+        "max_tokens": None
+        if adaptive
+        else (llm.DEFAULT_EXTRACT_MAX_TOKENS if configured is None else configured),
         "max_events_per_batch": extractor.DEFAULT_MAX_EVENTS_PER_BATCH,
         "max_chars_per_batch": extractor.DEFAULT_MAX_CHARS_PER_BATCH,
     }
@@ -33,6 +41,11 @@ def native_defaults():
     """Snapshot the policy without copying provider credentials or host configuration."""
     return {
         "extraction": dict(config.DEFAULT_EXTRACTION_CFG),
+        **(
+            {"reasoning": dict(llm.DEFAULT_REASONING)}
+            if hasattr(llm, "DEFAULT_REASONING")
+            else {}
+        ),
         "capture": dict(config.DEFAULT_CAPTURE_CFG),
         "privacy": dict(config.DEFAULT_PRIVACY_CFG),
         "recall": dict(config.DEFAULT_RECALL_CFG),

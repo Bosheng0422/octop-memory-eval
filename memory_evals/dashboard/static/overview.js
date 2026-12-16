@@ -11,19 +11,23 @@ function resumeButton(n, style = "light small") {
 }
 function resumeNotice(r) {
   if (!state.session_resume || r.qa || r.system !== "octop" || activeJob(r)) return "";
-  const failed = current.sessions.find((s) => s.extraction_failed);
+  const failures = current.sessions.filter((s) => s.extraction_failed);
+  const failed = failures[0];
+  const failureText = failed
+    ? `${num(failures.length)} / ${num(current.sessions.length)} 场候选提炼失败，首次发生在 ${sid(failed.n)}`
+    : "";
   const next = r.partial && (!r.planned_sessions || r.sessions < r.planned_sessions);
   const start = failed?.n ?? (next ? r.sessions : null);
   if (start != null && !r.can_resume)
-    return '<div class="note">这次运行未保存会话恢复点。请新建评测并勾选「保存会话恢复点」，下次中断后即可按场续跑。</div>';
+    return `<div class="note">${failureText ? failureText + "。" : ""}这次运行未保存会话恢复点。请新建评测并勾选「保存会话恢复点」，下次中断后即可按场续跑。</div>`;
   const origin = r.resumed_from;
   const note = origin
     ? `从 ${sid(origin.from_session - 1)} 续跑 · 复用 ${num(origin.reused_sessions)} 场 · 重新回放 ${num(origin.replayed_sessions)} 场 · 来源 ${esc(origin.run)}`
     : "";
   const retry = start == null ? "" : resumeButton(start);
-  if (!note && !retry) return "";
+  if (!note && !retry && !failed) return "";
   return `<div class="note resume-note"><div>${note ? `<div>${note}</div>` : ""}${
-    retry ? (failed ? `${sid(start)} 候选提炼失败` : `已保存 ${num(r.sessions)} 场，下一场是 ${sid(start)}`) : ""
+    failed ? `<span class="red">${failureText}</span>` : retry ? `已保存 ${num(r.sessions)} 场，下一场是 ${sid(start)}` : ""
   }</div>${retry}</div>`;
 }
 function overview() {

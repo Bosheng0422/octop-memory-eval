@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from memory_evals.core.paths import ROOT
-from memory_evals.core.progress import workload
+from memory_evals.core.progress import MAX_WORKERS, workload
 from memory_evals.dashboard import artifacts, benchmarks
 from memory_evals.dashboard.jobs import Dashboard
 from memory_evals.dashboard.tracking import tail
@@ -118,6 +118,7 @@ def handler_for(app):
                             version=version("octop-memory"),
                             native_defaults=native_defaults(),
                             progress=True,
+                            max_workers=MAX_WORKERS,
                             session_resume=True,
                         )
                     )
@@ -145,11 +146,17 @@ def handler_for(app):
                         or selected["mode"] == "task"
                     ):
                         raise ValueError("数据集不可回放")
-                    return self.send(
-                        workload(
-                            app.root / "datasets/prepared" / key, int(q["limit"][0])
+                    folder = app.root / "datasets/prepared" / key
+                    plan = workload(folder, int(q["limit"][0]))
+                    if q.get("details") == ["1"]:
+                        plan = dict(
+                            plan,
+                            dataset_units=selected["units"],
+                            unit_ids=artifacts.unit_ids(
+                                folder / "cases.jsonl", min(10, plan["units"])
+                            ),
                         )
-                    )
+                    return self.send(plan)
                 elif url.path == "/api/progress":
                     run_id = parse_qs(url.query)["id"][0]
                     job = app.status()
@@ -191,5 +198,4 @@ def serve(port=8771, root=ROOT):
         except KeyboardInterrupt:
             pass
         finally:
-            if app.process is not None:
-                app.process.terminate()
+            app.terminate()

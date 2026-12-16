@@ -251,6 +251,25 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(result["target"]["metric"], "success")
         self.assertFalse(result["changes"])
 
+    def test_same_size_different_units_are_not_comparable(self):
+        folder = self.root / self.b
+        for name in ("replay.jsonl", "scores.jsonl"):
+            path = folder / name
+            row = json.loads(path.read_text())
+            path.write_text(json.dumps(dict(row, user="different")) + "\n")
+        by_id = {r["id"]: r for r in benchmarks.catalog(self.app)["records"]}
+        self.assertEqual(by_id[self.a]["unit_ids"], ["sample"])
+        self.assertEqual(by_id[self.b]["unit_ids"], ["different"])
+        self.assertNotEqual(by_id[self.a]["protocol"], by_id[self.b]["protocol"])
+        self.assertFalse(by_id[self.b]["can_repeat"])
+        result = benchmarks.compare(self.app, self.a, self.b)
+        self.assertIn("单元 ID 或顺序不同", result["reasons"])
+        self.assertFalse(result["changes"])
+        manifest = folder / "manifest.json"
+        dump(manifest, dict(json.loads(manifest.read_text()), unit_ids=["sample"]))
+        result = benchmarks.compare(self.app, self.a, self.b)
+        self.assertIn("实际回放单元 ID 与运行清单不一致", result["reasons"])
+
     def test_qa_uses_answer_grades_and_separate_group(self):
         p = self.root / "reports/qa"
         p.mkdir(parents=True)

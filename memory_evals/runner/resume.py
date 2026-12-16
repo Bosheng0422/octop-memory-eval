@@ -49,6 +49,7 @@ def header_for(info):
                 "temperature",
                 "max_tokens",
                 "constrain_ids",
+                *(("reasoning",) if "reasoning" in spec else ()),
             )
         },
     )

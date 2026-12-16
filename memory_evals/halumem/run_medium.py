@@ -152,6 +152,7 @@ def new_manifest(users, selected, config):
         "config": config,
         "started_at": now(),
         "users": summaries,
+        "dataset_units": len(users),
     }
 
 

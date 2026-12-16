@@ -24,6 +24,7 @@ from octop_memory.types import (
 )
 
 from memory_evals.providers.metering import normalize_usage
+from memory_evals.providers.reasoning import ReasoningAdapter
 
 _MAX_SPLIT_DEPTH = 4
 _PARSE_RETRY_MARKER = "\n\n----\nYour previous response was not valid JSON."
@@ -146,7 +147,7 @@ def _completed_items(content, key, other_ids):
     return items
 
 
-class OllamaClient:
+class OllamaClient(ReasoningAdapter):
     def __init__(
         self,
         model: str,
@@ -177,6 +178,7 @@ class OllamaClient:
         max_tokens=None,
         temperature=None,
         response_format="text",
+        memory_policy=None,
     ) -> str:
         messages = []
         if system:
@@ -203,6 +205,7 @@ class OllamaClient:
             }
         elif "qwen3" in self.model.lower():
             payload["think"] = False
+        payload.update(self.reasoning_body(self.model, memory_policy, ollama=True))
         if response_format == "json":
             payload["format"] = self.json_schema or "json"
             if self.recover_extraction and _PARSE_RETRY_MARKER in prompt:

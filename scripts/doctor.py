@@ -24,16 +24,19 @@ def check_memory():
         for line in requirements.read_text(encoding="utf-8").splitlines()
         if line.strip().startswith("octop-memory==")
     ]
+    problems = []
     if pins != [f"octop-memory=={dist.version}"]:
-        raise SystemExit(
+        problems.append(
             f"Expected {', '.join(pins) or 'an exact octop-memory pin'} in "
-            f"requirements.txt, found octop-memory {dist.version}. Run make setup."
+            f"requirements.txt, found octop-memory {dist.version}."
         )
     if loaded != installed or not loaded.is_relative_to(Path(sys.prefix).resolve()):
-        raise SystemExit(
+        problems.append(
             "octop-memory is loaded from outside its installed package. "
-            "Check PYTHONPATH and editable installs, then run make setup."
+            "Check PYTHONPATH and editable installs."
         )
+    if problems:
+        raise SystemExit(" ".join([*problems, "Run make setup."]))
 
 
 def main():

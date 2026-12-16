@@ -889,6 +889,16 @@ footer {
   font-size: 13px;
   min-width: 0;
 }
+#run-reasoning {
+  margin-bottom: 18px;
+}
+#run-reasoning .field {
+  margin-bottom: 5px;
+}
+#reasoning-help {
+  color: var(--dim);
+  line-height: 1.5;
+}
 .field > span {
   font-weight: 500;
 }
@@ -1764,5 +1774,80 @@ pre {
   }
   .job-foot span + span:before {
     margin: 0 6px;
+  }
+}
+
+/* Scope and process limits are chosen together, before launching a replay. */
+dialog:has(#start-form) {
+  width: min(620px, 94vw);
+}
+.scope-box {
+  border: 1px solid #d8e3fa;
+  background: #f6f9ff;
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin: 0 0 16px;
+}
+.scope-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.scope-heading strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+.scope-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.2fr;
+  gap: 12px;
+}
+.scope-fields .field {
+  margin-bottom: 8px;
+}
+#worker-help,
+#scope details {
+  color: var(--dim);
+  font-weight: 400;
+  line-height: 1.65;
+}
+#scope details {
+  margin-top: 6px;
+}
+#scope summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.unit-ids {
+  font: 13px/1.9 ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  max-height: 46vh;
+  overflow: auto;
+  padding: 8px 6px 8px 4.5em;
+  margin-bottom: 0;
+  background: #f6f8fc;
+  border-radius: 8px;
+}
+.unit-ids li::marker {
+  color: var(--dim);
+}
+#scope .unit-ids {
+  max-height: 130px;
+  background: #fff;
+  margin-top: 6px;
+  padding-left: 3em;
+}
+@media (max-width: 520px) {
+  .scope-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 3px;
+  }
+  .scope-fields .field:last-child {
+    grid-column: 1 / -1;
   }
 }

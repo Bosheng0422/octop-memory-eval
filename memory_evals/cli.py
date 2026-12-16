@@ -2,9 +2,11 @@
 
 import argparse
 import json
+from functools import partial
 from pathlib import Path
 
 from memory_evals.core.paths import ROOT
+from memory_evals.core.progress import MAX_WORKERS
 from memory_evals.datasets.catalog import PROFILES
 from memory_evals.datasets.check import check
 from memory_evals.datasets.prepare import prepare
@@ -18,6 +20,17 @@ from memory_evals.reporting.html import compare, inventory
 from memory_evals.runner.recall import recall_again
 from memory_evals.runner.replay import replay
 from memory_evals.systems.registry import create_system, list_systems
+
+
+def _make_system(name, spec, recall_mode, max_chars):
+    client = None
+    if name == "octop":
+        from memory_evals.providers.factory import build_client
+
+        client = build_client(spec)
+    return create_system(
+        name, extractor=client, recall_mode=recall_mode, max_chars=max_chars
+    )
 
 
 def positive(value):
@@ -36,6 +49,7 @@ def _role_overrides(args, role):
         "credential_file": getattr(args, f"{role}_credential_file", None),
     }
     if role == "extractor":
+        data["reasoning"] = getattr(args, "extractor_reasoning", None)
         data["model_heavy"] = getattr(args, "extractor_heavy", None)
         if getattr(args, "constrain_ids", False):
             data["constrain_ids"] = True
@@ -50,6 +64,10 @@ def _add_role_args(parser, role, *, with_extractor_opts=False):
     parser.add_argument(f"--{role}-credential-file", default=None)
     if with_extractor_opts:
         parser.add_argument("--extractor-heavy", default=None)
+        parser.add_argument(
+            "--extractor-reasoning",
+            help="Override the installed memory library's reasoning preference for this run",
+        )
         parser.add_argument("--constrain-ids", action="store_true")
 
 
@@ -101,6 +119,13 @@ def main():
     _add_role_args(run, "extractor", with_extractor_opts=True)
     _add_role_args(run, "reader")
     run.add_argument("--users", type=positive)
+    run.add_argument(
+        "--workers",
+        type=positive,
+        default=1,
+        choices=range(1, MAX_WORKERS + 1),
+        help="Independent replay processes (default 1). Sessions and grading remain ordered.",
+    )
     run.add_argument(
         "--sessions",
         type=positive,
@@ -216,23 +241,22 @@ def main():
             overrides=_role_overrides(args, "reader"),
             file_config=file_config,
         )
-        extractor_client = None
-        if args.system == "octop":
-            from memory_evals.providers.factory import build_client
-
-            extractor_client = build_client(extractor_spec)
-        system = create_system(
+        factory = partial(
+            _make_system,
             args.system,
-            extractor=extractor_client,
-            recall_mode=args.recall_mode,
-            max_chars=args.max_context_chars,
+            extractor_spec,
+            args.recall_mode,
+            args.max_context_chars,
         )
+        system = factory()
         prepared = args.data.is_dir() or args.resume_from is not None
         replay(
             args.dataset,
             args.data,
             args.out,
             system,
+            workers=args.workers,
+            system_factory=factory,
             limit_users=args.users if prepared else args.users or 1,
             limit_sessions=args.sessions if prepared else args.sessions or 1,
             k=args.k,

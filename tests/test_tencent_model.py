@@ -37,6 +37,22 @@ class TencentModelTest(unittest.TestCase):
     def reply(self, data):
         self.response.read.return_value = json.dumps(data).encode("utf-8")
 
+    def test_token_limit_is_reported_even_without_a_message(self):
+        for fields in (
+            {},
+            {"message": None},
+            {"message": {}},
+            {"message": {"content": ""}},
+        ):
+            with self.subTest(fields=fields):
+                self.reply({"choices": [{"finish_reason": "length", **fields}]})
+                with self.assertRaisesRegex(LLMClientError, "output token limit"):
+                    self.client.call_llm("extract", response_format="json")
+                self.assertEqual(self.client.last_finish_reason, "length")
+        self.reply({"choices": [{"finish_reason": "stop", "message": None}]})
+        with self.assertRaisesRegex(LLMClientError, "invalid completion"):
+            self.client.call_llm("extract", response_format="json")
+
     def test_personal_plan_key_rejected_before_network_access(self):
         with self.assertRaisesRegex(LLMClientError, "standard TokenHub"):
             TencentTokenHubClient(api_key="sk-tp-test-placeholder")

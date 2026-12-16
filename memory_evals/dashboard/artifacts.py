@@ -5,6 +5,7 @@ import json
 import re
 from contextlib import nullcontext
 from functools import lru_cache
+from itertools import islice
 
 from memory_evals.datasets.catalog import PROFILES
 
@@ -13,6 +14,39 @@ def read(path):
     if path.is_symlink():
         raise ValueError("不读取符号链接文件")
     return json.loads(path.read_bytes())
+
+
+def unit_ids(path, limit=None):
+    """Read only the ordered unit identities from prepared cases or legacy replays."""
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("不读取符号链接文件")
+    stat = path.stat()
+    return list(_unit_ids(path, limit, stat.st_mtime_ns, stat.st_size))
+
+
+@lru_cache(maxsize=128)
+def _unit_ids(path, limit, stamp, size):
+    ids = []
+    decoder = json.JSONDecoder()
+    with path.open("rb") as rows:
+        for line in islice(rows, limit):
+            if not line.endswith(b"\n") and path.name == "replay.jsonl":
+                break
+            # The writer puts user first. Skip decoding large message/trace bodies.
+            match = re.match(rb'\s*\{\s*"user"\s*:\s*', line)
+            try:
+                if not match:
+                    raise ValueError
+                uid, _ = decoder.raw_decode(
+                    line[match.end() : match.end() + 512].decode("utf-8", "ignore")
+                )
+            except ValueError:
+                uid = json.loads(line)["user"]
+            if not isinstance(uid, (str, int)):
+                raise ValueError("无效的评测单元 ID")
+            if not ids or ids[-1] != uid:
+                ids.append(uid)
+    return tuple(ids)
 
 
 def datasets(root):
@@ -44,6 +78,7 @@ def datasets(root):
                     counts=info.get("counts", {}),
                     units=info["units"],
                     sha256=info.get("sha256"),
+                    history_sha256=info.get("history_sha256"),
                     limit=info.get("limit"),
                 )
         except (OSError, ValueError, KeyError, TypeError):
@@ -194,12 +229,21 @@ def snapshot(root, job):
     ready = job["status"] not in ("running", "stopping") and has_boundaries(path)
     saved = committed_sessions(path) if ready else job["sessions"]
     version = job.get("version")
-    if not version and ready:
-        version = read(path / "resume.json").get("system", {}).get("octop_memory")
+    header = read(path / "resume.json") if ready else {}
+    system = header.get("system", {})
+    if not version:
+        version = system.get("octop_memory")
+    mode = header.get("model", {}).get("reasoning", job.get("reasoning"))
     return dict(
         version=version,
         can_resume=ready,
+        native_defaults=system.get("native_defaults"),
+        overrides={"reasoning": mode} if mode and mode != "inherit" else {},
+        reasoning=mode,
         planned_sessions=job.get("total", {}).get("sessions"),
+        planned_units=job.get("selected_units", job.get("total", {}).get("units")),
+        dataset_units=job.get("dataset_units"),
+        workers=job.get("workers"),
         extraction=interrupted.get("extraction"),
         extractor_usage=interrupted.get("extractor_usage"),
         id=job["run"],

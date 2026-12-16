@@ -161,7 +161,37 @@ function showTrace() {
   $(".stages .on").scrollIntoView({ block: "nearest", inline: "nearest" });
   $(".trace-body").scrollTop = 0;
 }
-function openNew(key) {
+function runReasoningField(mode) {
+  const modes = state.models.extractor.reasoning_modes || [];
+  if (!modes.length) return "";
+  const choices = modes
+    .filter((value) => value !== "auto" || mode === "auto")
+    .map((value) => [value, reasoningLabel(value, modes)]);
+  return `<div id="run-reasoning">${field(
+    "记忆提炼推理模式",
+    `<select id="reasoning" name="reasoning" aria-describedby="reasoning-help">${opts(choices, mode)}</select>`,
+  )}<small id="reasoning-help"></small></div>`;
+}
+function updateReasoning(octop) {
+  const select = $("#reasoning");
+  if (!select) return;
+  $("#run-reasoning").hidden = !octop;
+  select.disabled = !octop;
+  const policy = state.native_defaults?.reasoning;
+  const inherited = select.value === "inherit" || select.value === "auto";
+  const modes = state.models.extractor.reasoning_modes;
+  const hint = inherited && policy
+    ? policy.candidate === policy.episode
+      ? `候选和情节提炼默认请求${reasoningLabel(policy.candidate)}。只对本次评测生效。`
+      : `候选提炼请求${reasoningLabel(policy.candidate)}，情节提炼请求${reasoningLabel(policy.episode)}。`
+    : select.value === "provider_default"
+    ? "请求中省略推理参数，由模型服务决定。"
+    : "只影响本次记忆提炼，裁判设置保持不变。";
+  $("#reasoning-help").textContent = inherited && policy && !modes.includes(policy.candidate)
+    ? "当前模型未匹配候选提炼的推理控制参数，将沿用服务商默认值。"
+    : hint;
+}
+function openNew(key, mode = "inherit") {
   const allowed = state.datasets.filter(canRun);
   const choice = key || allowed.find((d) => d.key === "personamem")?.key || allowed[0]?.key;
   if (!allowed.length)
@@ -192,16 +222,21 @@ function openNew(key) {
    )}</select>`,
  )}
  ${field("运行方式", '<select name="action" id="phase"></select>')}</div>
- <div class="pair">${field(
-   "评测单元数",
-   input("limit", 1, 'type="number" id="limit" min="0" required'),
-   "0 表示全量，默认先跑 1 个单元",
+ ${runReasoningField(mode)}
+ <section class="scope-box">
+ <div class="scope-heading"><strong id="scope-total"></strong><div id="scope-presets" class="seg"></div></div>
+ <div class="scope-fields">${field(
+   "先跑前几个单元",
+   input("limit", 1, 'type="number" id="limit" min="1" required'),
  )}
+ ${field("回放并发数", '<select id="workers" name="workers"></select>')}
  ${field("Top K", state.native_defaults
     ? input("k", "", `type="number" min="1" max="100" placeholder="跟随库默认（${state.native_defaults.recall_limit}）"`)
     : input("k", 5, 'type="number" min="1" max="100" required'))}</div>
- <label class="check" id="ckbox"><input name="checkpoints" type="checkbox" checked>${state.session_resume ? "保存会话恢复点和提问前快照（占用额外磁盘）" : "保留提问前的 SQLite 快照"}</label>
+ <small id="worker-help"></small>
  <div id="scope" aria-live="polite"></div>
+ </section>
+ <label class="check" id="ckbox"><input name="checkpoints" type="checkbox" checked>${state.session_resume ? "保存会话恢复点和提问前快照（占用额外磁盘）" : "保留提问前的 SQLite 快照"}</label>
  <div id="budget" class="note"></div>
  </div><div class="modal-foot">${btn("to-models", "模型配置", "link")}${btn(
    "close",
@@ -224,6 +259,10 @@ function updateNew(change) {
       num(d.counts.queries) +
       " 道题";
     $("#limit").max = d.units;
+    $("#limit").value = 1;
+    $("#scope-total").textContent = `共 ${num(d.units)} 个单元`;
+    $("#scope-presets").innerHTML = [1, 5, 10].filter((n) => n < d.units).concat(d.units)
+      .map((n) => btn("scopePreset", n === d.units ? "全部" : "前 " + n, "", `data-n="${n}"`)).join("");
     $("#phase").innerHTML = opts(
       [
         ["replay", "仅回放与召回"],
@@ -234,15 +273,27 @@ function updateNew(change) {
     );
   }
   $("#ckbox").hidden = !octop;
+  updateReasoning(octop);
+  const limit = Number($("#limit").value);
+  for (const button of document.querySelectorAll("#scope-presets button")) {
+    const active = Number(button.dataset.n) === limit;
+    button.classList.toggle("on", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+  const workers = $("#workers");
+  const cap = Math.min(state.max_workers || 1, d.units, Math.max(1, Math.floor(limit)));
+  const choice = change ? 1 : Math.min(Number(workers.value) || 1, cap);
+  workers.innerHTML = opts(Array.from({ length: cap }, (_, i) => [i + 1, i ? `${i + 1} 个进程` : "1 · 串行"]), choice);
+  updateWorkerHelp();
   previewScope(d);
   const parts = [
     ...(octop ? ["提炼 · " + state.models.extractor.model] : []),
     ...($("#phase").value === "run" ? ["裁判 · " + state.models.judge.model] : []),
   ];
   $("#budget").textContent =
-    (Number($("#limit").value) === 0 ? "全量运行。" : "") +
+    (limit === d.units ? "全量运行。" : "") +
     (octop && state.native_defaults
-      ? `沿用 octop-memory ${state.version}，候选和情节输出上限 ${num(state.native_defaults.extraction_budget.max_tokens)} tokens，页面生成${state.native_defaults.extraction.regen_pages ? "开启" : "关闭"}。`
+      ? `沿用 octop-memory ${state.version}，候选和情节输出预算${budgetLabel(state.native_defaults.extraction_budget)}${$("#reasoning") ? `，提炼推理采用「${$("#reasoning").selectedOptions[0].textContent}」` : ""}，页面生成${state.native_defaults.extraction.regen_pages ? "开启" : "关闭"}。`
       : "") +
     (parts.length
       ? parts.join("　") + "。将调用以上模型，远程接口可能产生费用。"
@@ -252,6 +303,15 @@ function updateNew(change) {
         ? " 仅生成回放轨迹。"
         : " 本次不判分，结束后可追加判分。"
       : " 回放结束后统一判分并生成报告。");
+}
+function updateWorkerHelp() {
+  const workers = Number($("#workers").value);
+  const count = Number($("#limit").value);
+  $("#worker-help").textContent = count <= 1
+    ? "选中多个单元后可设置并发。每个单元内的会话按顺序回放。"
+    : workers === 1
+    ? "当前逐个回放。提高并发数可同时处理多个独立单元。"
+    : `本次最多同时回放 ${workers} 个单元。单元内按会话顺序执行。${$("#system").value === "octop" ? "高并发可能触发模型限流。" : ""}`;
 }
 function jobBanner(job) {
   clearTimeout(jobTimer);
@@ -351,6 +411,10 @@ document.addEventListener("click", async (e) => {
   try {
     if (a.startsWith("bench") || a === "watchRun") return await onBenchmarkClick(a, target.dataset);
     switch (a) {
+      case "scopePreset":
+        $("#limit").value = n;
+        updateNew(false);
+        break;
       case "refresh":
         await sync();
         break;
@@ -393,6 +457,7 @@ document.addEventListener("click", async (e) => {
         show(
           `从 ${sid(i)} 续跑`,
           `<div class="modal-in"><p>${prefix}使用提炼模型 <b>${esc(state.models.extractor.model)}</b>，重新提炼本单元从 ${sid(i)} 起的会话，并重新召回。</p>
+          ${runReasoning(current.run) ? `<p>沿用源运行的提炼推理模式 · ${esc(runReasoning(current.run))}</p>` : ""}
           <p>其他单元已保存的记录会复用，未完成的部分会继续执行。将另存为新运行，保留原记录和分数。</p>
           <p class="note">本次仅回放与召回，可能产生提炼费用。${current.run.mode === "trace" ? "" : "结束后可单独追加判分。"}</p></div>
           <div class="modal-foot">${btn("close", "取消")}${btn("startResume", "确认续跑", "primary", `data-n="${i}" data-id="${esc(current.run.id)}"`)}</div>`,
@@ -503,7 +568,8 @@ document.addEventListener("change", async (e) => {
       clearProbe(t.closest(".model"));
       modelFields(t.dataset.role);
     }
-    if (["datasetPick", "phase", "system"].includes(t.id)) updateNew(t.id === "datasetPick");
+    if (t.id === "workers") updateWorkerHelp();
+    if (["datasetPick", "phase", "system", "reasoning"].includes(t.id)) updateNew(t.id === "datasetPick");
   } catch (err) {
     toast(err.message, true);
   }

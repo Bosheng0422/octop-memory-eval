@@ -3,6 +3,7 @@
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -15,6 +16,7 @@ from memory_evals.core.dialogue import normalize_session
 from memory_evals.core.system import ExtractionUnavailable
 from memory_evals.dashboard.artifacts import describe
 from memory_evals.evaluators.scoring import score
+from memory_evals.metrics.extraction import outcome
 from memory_evals.providers.config import ModelSpec, resolve_model_spec
 from memory_evals.providers.factory import build_client
 from memory_evals.providers.metering import MeteredLLMClient
@@ -92,7 +94,8 @@ class NativeOctopTests(unittest.TestCase):
                 self.assertEqual(trace["extraction"]["pages"], reference["pages"])
                 self.assertGreaterEqual(len(trace["extraction"]["requests"]), 2)
                 self.assertEqual(
-                    trace["extraction"]["max_tokens"], DEFAULT_EXTRACT_MAX_TOKENS
+                    trace["extraction"]["max_tokens"],
+                    bare.call_llm.call_args_list[0].kwargs["max_tokens"],
                 )
 
     def test_library_policy_changes_flow_through_without_an_eval_setting(self):
@@ -123,7 +126,96 @@ class NativeOctopTests(unittest.TestCase):
             run_memory(dialogue, "Any collections?", self.client)
         self.assertEqual([p["max_tokens"] for p in payloads], [3267] * 4)
         self.assertIn("at most 6 candidates", payloads[0]["messages"][0]["content"])
-        self.assertTrue(all("thinking" not in p for p in payloads))
+        if getattr(MemoryService, "supports_memory_reasoning", False):
+            self.assertTrue(
+                all(p.get("thinking") == {"type": "disabled"} for p in payloads)
+            )
+        else:
+            self.assertTrue(all("thinking" not in p for p in payloads))
+
+    @unittest.skipUnless(
+        getattr(MemoryService, "supports_memory_reasoning", False),
+        "requires memory policy",
+    )
+    def test_reasoning_only_preserves_input_and_does_not_retry(self):
+        prepare_fixture(self.root)
+        stop = completion("length", "")
+        stop["usage"].update(
+            completion_tokens=5120, completion_tokens_details={"reasoning_tokens": 5120}
+        )
+        with patch.object(self.client._inner, "_request", return_value=stop) as http:
+            replay(
+                "locomo",
+                self.root / "datasets/prepared/locomo",
+                self.output,
+                OctopMemorySystem(self.client),
+                limit_users=1,
+                limit_sessions=None,
+                checkpoints=True,
+                models={"extractor": self.spec},
+            )
+        http.assert_called_once()
+        self.assertEqual(http.call_args.args[1]["thinking"], {"type": "disabled"})
+        row = json.loads((self.output / "replay.jsonl").read_text())
+        result = row["trace"]["extraction"]
+        self.assertEqual(result["failure_reason"], "reasoning_exhausted")
+        self.assertEqual(len(row["questions"]), 1)
+        self.assertEqual(row["trace"]["raw"]["count"], 1)
+        self.assertEqual(result["requests"][0]["reasoning"]["stage"], "candidate")
+        meta = json.loads((self.output / "manifest.json").read_text())
+        self.assertEqual(meta["extraction"]["reasoning_exhausted"], 1)
+        self.assertEqual(meta["extractor_usage"]["reasoning_tokens"], 5120)
+        self.assertEqual(meta["extractor_usage"]["total_tokens"], 5191)
+        self.assertEqual(meta["extractor_usage"]["reasoning_reported_calls"], 1)
+
+    @unittest.skipUnless(
+        getattr(MemoryService, "supports_memory_reasoning", False),
+        "requires memory policy",
+    )
+    def test_host_override_changes_real_request_and_records_effective_controls(self):
+        for mode, value in [
+            ("off", "disabled"),
+            ("high", "enabled"),
+            ("provider_default", None),
+        ]:
+            with (
+                self.subTest(mode=mode),
+                patch.dict("os.environ", OFFLINE_TEST_KEY="offline-test-only"),
+            ):
+                spec = replace(self.spec, reasoning=mode)
+                client = build_client(spec)
+                self.assertEqual(spec.to_manifest()["reasoning"], mode)
+                with (
+                    patch.object(
+                        client._inner,
+                        "_request",
+                        return_value=completion(
+                            "stop", '{"candidates":[],"episodes":[]}'
+                        ),
+                    ) as http,
+                    OctopMemorySystem(client) as system,
+                ):
+                    system.reset("u")
+                    result = system.add_session(
+                        "s", [dict(role="user", content="I like green tea.")]
+                    ).trace["extraction"]
+                self.assertEqual(
+                    [r["reasoning"]["stage"] for r in result["requests"]],
+                    ["candidate", "episode"],
+                )
+                for request, recorded in zip(http.call_args_list, result["requests"]):
+                    self.assertEqual(
+                        request.args[1].get("thinking"),
+                        {"type": value} if value else None,
+                    )
+                    self.assertEqual(recorded["reasoning"]["requested"], mode)
+                    self.assertEqual(
+                        recorded["reasoning"]["status"],
+                        "sent" if value else "provider_default",
+                    )
+                self.assertIsNone(client.usage_summary()["reasoning_tokens"])
+        with self.assertRaises(ValueError):
+            replace(self.spec, reasoning="low")
 
     def test_truncation_keeps_raw_and_question_and_does_not_invent_a_retry(self):
         prepare_fixture(self.root)
@@ -145,10 +237,16 @@ class NativeOctopTests(unittest.TestCase):
                 checkpoints=True,
                 models={"extractor": self.spec},
             )
-        self.assertEqual(mock.call_count, 1)
+        adaptive = getattr(MemoryService, "supports_adaptive_extraction", False)
+        attempts = 2 if adaptive else 1
+        self.assertEqual(mock.call_count, attempts)
         self.assertEqual(
-            mock.call_args.args[1]["max_tokens"], DEFAULT_EXTRACT_MAX_TOKENS
+            mock.call_args_list[0].args[1]["max_tokens"], DEFAULT_EXTRACT_MAX_TOKENS
         )
+        if adaptive:
+            self.assertGreater(
+                mock.call_args.args[1]["max_tokens"], DEFAULT_EXTRACT_MAX_TOKENS
+            )
         meta = json.loads((self.output / "manifest.json").read_text())
         row = json.loads((self.output / "replay.jsonl").read_text())
         self.assertEqual(row["trace"]["raw"]["count"], 1)
@@ -160,8 +258,9 @@ class NativeOctopTests(unittest.TestCase):
         self.assertTrue((self.output / "checkpoints/0.sqlite").is_file())
         self.assertEqual(meta["overrides"], {})
         self.assertEqual(meta["k"], recall_limit())
-        self.assertEqual(meta["extractor_usage"]["completion_tokens"], 24)
-        self.assertEqual(meta["extractor_usage"]["errors"], 1)
+        self.assertEqual(meta["extractor_usage"]["completion_tokens"], 24 * attempts)
+        self.assertEqual(meta["extractor_usage"]["errors"], attempts)
+        self.assertEqual(meta["extraction"]["budget_recovered"], 0)
         self.assertEqual(meta["extraction"]["failure_rate"], 1.0)
         self.assertEqual(meta["extraction"]["truncation_rate"], 1.0)
         self.assertEqual(
@@ -171,6 +270,82 @@ class NativeOctopTests(unittest.TestCase):
             describe(self.root, "runs/example")["extraction"], meta["extraction"]
         )
 
+    @unittest.skipUnless(
+        getattr(MemoryService, "supports_adaptive_extraction", False),
+        "requires adaptive library",
+    )
+    def test_auto_recovery_keeps_reasoning_and_actual_limits(self):
+        stopped = completion("length", "partial")
+        stopped["usage"]["completion_tokens_details"] = {"reasoning_tokens": 22}
+        replies = [
+            stopped,
+            completion("stop", '{"candidates":[]}'),
+            completion("stop", '{"episodes":[]}'),
+        ]
+        with (
+            patch.object(self.client._inner, "_request", side_effect=replies),
+            OctopMemorySystem(self.client) as system,
+        ):
+            system.reset("user")
+            self.assertEqual(
+                system.manifest_info()["extraction_budget"]["mode"], "auto"
+            )
+            result = system.add_session(
+                "s", [dict(role="user", content="I like tea without sugar.")]
+            ).trace["extraction"]
+        self.assertEqual(outcome(result)["budget_recovered"], 1)
+        self.assertEqual(outcome(result)["split_recovered"], 0)
+        self.assertEqual(
+            [r["max_tokens"] for r in result["requests"]], [2048, 4096, 2048]
+        )
+        self.assertEqual(result["requests"][0]["usage"]["reasoning_tokens"], 22)
+        self.assertEqual(
+            outcome(dict(result, failure_reason="length"))["budget_recovered"], 0
+        )
+
+    def test_only_successful_native_splits_count_as_recovered(self):
+        from octop_memory.ports import llm
+
+        replies = [
+            {"choices": [{"finish_reason": "length", "message": None}]},
+            completion("stop", '{"candidates":[]}'),
+            completion("stop", '{"candidates":[]}'),
+            completion("stop", '{"episodes":[]}'),
+        ]
+        adaptive = getattr(MemoryService, "supports_adaptive_extraction", False)
+        if adaptive:
+            replies.insert(1, replies[0])
+        with (
+            patch.object(self.client._inner, "_request", side_effect=replies) as mock,
+            OctopMemorySystem(self.client) as system,
+        ):
+            system.reset("user")
+            turns = [
+                dict(role="user", content=text)
+                for text in (
+                    "I prefer jasmine tea without sugar.",
+                    "Use blue labels on my tea boxes.",
+                )
+            ]
+            trace = system.add_session("s", turns).trace
+        result = trace["extraction"]
+        recovered = hasattr(llm, "LLMOutputLimitError")
+        self.assertEqual(mock.call_count, 4 + int(adaptive) if recovered else 1)
+        self.assertEqual(outcome(result)["budget_recovered"], 0)
+        self.assertEqual(outcome(result)["split_recovered"], int(recovered))
+        self.assertEqual(outcome(result)["failed"], int(not recovered))
+        self.assertEqual(outcome(result)["truncated"], 1)
+        split = ["output length limit: split 2 event(s) at depth 1"]
+        for reason in ("length", "parse"):
+            failed = dict(result, warnings=split, failure_reason=reason)
+            self.assertEqual(outcome(failed)["split_recovered"], 0)
+        for reason in (None, "length"):
+            episode = dict(warnings=split, failure_reason=reason)
+            e = dict(events_extracted=1, episodes=episode)
+            self.assertEqual(outcome(e)["split_recovered"], int(reason is None))
+        other = dict(events_extracted=1, requests=[{"finish_reason": "length"}])
+        self.assertEqual(outcome(other)["split_recovered"], 0)
+
     def test_recovered_parse_and_nonfatal_episode_count_separately(self):
         prepare_fixture(self.root)
         replies = [
@@ -178,6 +353,8 @@ class NativeOctopTests(unittest.TestCase):
             completion("stop", '{"candidates":[]}'),
             completion("length", "partial"),
         ]
+        if getattr(MemoryService, "supports_adaptive_extraction", False):
+            replies.append(replies[-1])
         with patch.object(self.client._inner, "_request", side_effect=replies) as mock:
             replay(
                 "locomo",
@@ -188,7 +365,7 @@ class NativeOctopTests(unittest.TestCase):
                 limit_sessions=None,
                 k=8,
             )
-        self.assertEqual(mock.call_count, 3)
+        self.assertEqual(mock.call_count, len(replies))
         meta = json.loads((self.output / "manifest.json").read_text())
         self.assertEqual(meta["overrides"], {"k": 8})
         q = meta["extraction"]
@@ -246,7 +423,7 @@ class NativeOctopTests(unittest.TestCase):
         with (
             patch(
                 "memory_evals.providers.ollama.urlopen",
-                return_value=response("length", "partial"),
+                side_effect=lambda *a, **kw: response("length", "partial"),
             ) as http,
             self.assertLogs("octop_memory", level="WARNING"),
         ):
@@ -255,19 +432,26 @@ class NativeOctopTests(unittest.TestCase):
                 trace = system.add_session(
                     "s", session(1, "This is my first preference.")["dialogue"]
                 ).trace
-        self.assertEqual(http.call_count, 1)
+        self.assertEqual(
+            http.call_count,
+            2 if getattr(MemoryService, "supports_adaptive_extraction", False) else 1,
+        )
         self.assertEqual(trace["extraction"]["failure_reason"], "length")
-        payload = json.loads(http.call_args.args[0].data)
+        payload = json.loads(http.call_args_list[0].args[0].data)
         self.assertEqual(
             payload["options"],
             dict(temperature=0, num_predict=DEFAULT_EXTRACT_MAX_TOKENS),
         )
-        self.assertNotIn("think", payload)
+        if getattr(MemoryService, "supports_memory_reasoning", False):
+            self.assertIs(payload.get("think"), False)
+        else:
+            self.assertNotIn("think", payload)
 
     def test_openai_transport_follows_native_request_and_parse_contract(self):
         from inspect import signature
         from io import BytesIO
 
+        from octop_memory.ports import llm
         from octop_memory.ports.llm import OpenAICompatClient
 
         base = "http://127.0.0.1:10999/v1"
@@ -309,10 +493,15 @@ class NativeOctopTests(unittest.TestCase):
                     response_format="json",
                 ),
             ]:
-                self.assertEqual(
-                    native.call_llm("sample", **kwargs),
-                    model.call_llm("sample", **kwargs),
-                )
+                if hasattr(llm, "LLMOutputLimitError"):
+                    for client in (native, model):
+                        with self.assertRaises(llm.LLMOutputLimitError):
+                            client.call_llm("sample", **kwargs)
+                else:
+                    self.assertEqual(
+                        native.call_llm("sample", **kwargs),
+                        model.call_llm("sample", **kwargs),
+                    )
                 self.assertEqual(invocations[-1], invocations[-2])
         self.assertNotIn("max_tokens", invocations[0][0])
         self.assertEqual(model.last_finish_reason, "length")

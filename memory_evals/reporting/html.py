@@ -77,7 +77,9 @@ def compare(paths, path):
                 r["unit"],
                 run["k"] or "—",
                 run.get("octop_memory") or "—",
-                (run.get("extraction_budget") or {}).get("max_tokens", "—"),
+                "自动"
+                if (run.get("extraction_budget") or {}).get("mode") == "auto"
+                else (run.get("extraction_budget") or {}).get("max_tokens", "—"),
                 frequency("failed"),
                 frequency("truncated"),
                 frequency("parse_errors"),

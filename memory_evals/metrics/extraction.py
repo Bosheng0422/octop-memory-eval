@@ -11,13 +11,38 @@ def outcome(result):
     episode = result.get("episodes") or {}
     pages = result.get("pages") or {}
     requests = result.get("requests", [])
-    length = any(r["finish_reason"] == "length" for r in requests)
+    # Require a native split diagnostic. A length stop from page generation
+    # or promotion alone says nothing about extraction recovery.
+    split = any(
+        warning.startswith("output length limit: split ")
+        for stage in (result, episode)
+        for warning in stage.get("warnings", [])
+    )
+    raised = any(
+        warning.startswith("output length limit: budget ")
+        for stage in (result, episode)
+        for warning in stage.get("warnings", [])
+    )
+    exhausted = "reasoning_exhausted" in (failure, episode.get("failure_reason"))
+    length = (
+        exhausted
+        or split
+        or raised
+        or any(r["finish_reason"] == "length" for r in requests)
+    )
     parse = any("parse failed" in w for w in result.get("warnings", []))
     return {
         "attempted": 1,
         "failed": int(bool(failure)),
         "truncated": int(
             length or "length" in (failure, episode.get("failure_reason"))
+        ),
+        "reasoning_exhausted": int(exhausted),
+        "budget_recovered": int(
+            raised and not split and not failure and not episode.get("failure_reason")
+        ),
+        "split_recovered": int(
+            split and not failure and not episode.get("failure_reason")
         ),
         "parse_errors": int(
             parse or "parse" in (failure, episode.get("failure_reason"))
@@ -42,6 +67,9 @@ def summarize(counts: Counter):
         success_rate=(n - failed) / n if n else None,
         failure_rate=failed / n if n else None,
         truncated=counts["truncated"],
+        reasoning_exhausted=counts["reasoning_exhausted"],
+        budget_recovered=counts["budget_recovered"],
+        split_recovered=counts["split_recovered"],
         truncation_rate=counts["truncated"] / n if n else None,
         parse_errors=counts["parse_errors"],
         parse_error_rate=counts["parse_errors"] / n if n else None,

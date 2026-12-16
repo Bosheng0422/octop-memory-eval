@@ -312,3 +312,61 @@
     flex-wrap: wrap;
   }
 }
+.bm-cell-scope {
+  color: var(--dim);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.bm-units.link {
+  font-size: 13px;
+  line-height: 1.5;
+  height: auto;
+  padding: 3px 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.bm-cell-scope .bm-cumulative {
+  display: block;
+  margin: 0;
+  color: var(--dim);
+  font-size: 12px;
+}
+.coverage-list + .coverage-list {
+  margin-top: 18px;
+}
+.coverage-list small {
+  display: block;
+  margin-top: 5px;
+  color: var(--dim);
+}
+.bm-unit-diff {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-size: 13px;
+}
+.bm-unit-diff summary {
+  cursor: pointer;
+  color: var(--blue);
+  line-height: 1.7;
+}
+.bm-unit-diff .pair {
+  margin-top: 12px;
+}
+.bm-unit-diff section {
+  min-width: 0;
+}
+small.bm-extraction-warning,
+.coverage-list small.bm-extraction-warning,
+.bm-matrix small.bm-extraction-warning {
+  display: block;
+  white-space: normal;
+  color: #b13c2b;
+  font-size: 12px;
+  margin: 3px 0;
+}
+.bm-units.link:hover {
+  text-decoration: underline;
+}

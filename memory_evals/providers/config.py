@@ -57,6 +57,7 @@ class ModelSpec:
     constrain_ids: bool = False
     input_price_per_1m: float = 0.0
     output_price_per_1m: float = 0.0
+    reasoning: str = "inherit"
 
     def __post_init__(self) -> None:
         if self.role not in ROLES:
@@ -70,6 +71,16 @@ class ModelSpec:
         if not isinstance(self.model, str) or not self.model.strip():
             if self.provider != "noop":
                 raise ValueError(f"Model name is required for role {self.role!r}")
+        if self.reasoning != "inherit":
+            if self.role != "extractor":
+                raise ValueError(
+                    "reasoning overrides are only available for memory extraction"
+                )
+            from .reasoning import validate_override
+
+            validate_override(
+                self.provider, (self.model, self.model_heavy), self.reasoning
+            )
         if self.base_url:
             validate_base_url(self.base_url, role=self.role)
         if self.timeout_seconds <= 0:
@@ -87,6 +98,7 @@ class ModelSpec:
         """Return a sanitized dictionary safe to persist in run manifests."""
         return {
             "role": self.role,
+            **({"reasoning": self.reasoning} if self.reasoning != "inherit" else {}),
             "provider": self.provider,
             "model": self.model,
             "model_heavy": self.model_heavy,
@@ -194,6 +206,7 @@ def resolve_model_spec(
         "api_key_env": os.environ.get(prefix + "API_KEY_ENV"),
         "credential_file": os.environ.get(prefix + "CREDENTIAL_FILE"),
         "temperature": os.environ.get(prefix + "TEMPERATURE"),
+        "reasoning": os.environ.get(prefix + "REASONING"),
         "max_tokens": os.environ.get(prefix + "MAX_TOKENS"),
         "timeout_seconds": os.environ.get(prefix + "TIMEOUT_SECONDS"),
         "input_price_per_1m": os.environ.get(prefix + "INPUT_PRICE_PER_1M"),
@@ -232,6 +245,7 @@ def resolve_model_spec(
         credential_file=pick("credential_file"),
         model_heavy=pick("model_heavy"),
         # Extraction parameters are owned by the installed memory library.
+        reasoning=pick("reasoning", "inherit") if role == "extractor" else "inherit",
         temperature=None if role == "extractor" else _coerce_float(pick("temperature")),
         max_tokens=None if role == "extractor" else _coerce_int(pick("max_tokens")),
         timeout_seconds=float(pick("timeout_seconds", timeout)),
