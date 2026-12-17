@@ -127,6 +127,8 @@ let visible = new Set(["raw", "atoms", "episodes"]),
   jobTimer,
   dismissed = "";
 const dataset = (key) => state.datasets.find((d) => d.key === key);
+const jobs = () => state.jobs ?? (state.job ? [state.job] : []);
+const busyDataset = (key) => jobs().some((j) => activeJob(j) && (!state.jobs || j.dataset === key));
 const runName = (r) => (r.qa ? "HaluMem · Medium" : dataset(r.dataset)?.name || r.dataset);
 const runType = (r) => (r.mcq_accuracy ? "四选一问答" : r.qa ? "专项问答" : r.mode === "trace" ? "轨迹回放" : "组件诊断");
 const date = (r) =>
@@ -192,7 +194,7 @@ async function sync() {
   try {
     state = await api("state");
     setHealth(true);
-    jobBanner(state.job);
+    jobBanner();
     if (
       !state.runs.some((r) => r.id === selected) &&
       !(state.job?.phase && activeJob(state.job) && !selected)
@@ -225,10 +227,12 @@ async function render() {
   if (key === "models") return modelPage();
   if (key === "runs") return runPage();
   if (!selected && state.job?.phase && activeJob(state.job)) {
-    el.innerHTML = `<section class="panel recent-panel"><div class="panel-head"><h2>实时日志</h2><a href="#runs">全部运行记录</a></div><small>${esc(
-      state.job.run,
-    )}/progress.log</small><pre id="recentLines"></pre></section>`;
-    $("#recentLines").textContent = state.job.recent.join("\n");
+    el.innerHTML = head("评测总览", refresh() + createBtn()) +
+      jobs().filter(activeJob).map((job) =>
+        `<section class="panel recent-panel"><div class="panel-head"><h2>${esc(dataset(job.dataset)?.name)} · 实时日志</h2><a href="#runs">全部运行记录</a></div><small>${esc(
+          job.run,
+        )}/progress.log</small><pre class="recent-lines" data-job="${esc(job.id)}">${esc(job.recent.join("\n"))}</pre></section>`
+      ).join("");
     return;
   }
   if (!selected) {

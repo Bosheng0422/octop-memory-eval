@@ -153,7 +153,7 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(run.call_count, 3)
             self.assertEqual(request(self.app, "/api/versions/default", body)[0], 200)
             self.assertEqual(Dashboard(self.root).engines.default(), OTHER)
-        self.assertIsNone(self.app.process)
+        self.assertFalse(self.app.active)
         data = dict(system="octop", action="replay", limit=1, dataset="locomo")
         with (
             patch.object(subprocess, "Popen") as create,
@@ -170,7 +170,7 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(env["MEMORY_EVAL_EXPECTED_VERSION"], OTHER)
             self.assertEqual(env["MEMORY_EVAL_WHEEL_SHA256"], DIGEST)
             self.assertNotIn("--k", create.call_args.args[0])
-            self.app.process = None
+            self.app.active.clear()
             job = self.app.start(dict(data, version=engines.BUILTIN))
             self.assertEqual(job["version"], engines.BUILTIN)
             self.assertEqual(create.call_args.args[0][0], sys.executable)

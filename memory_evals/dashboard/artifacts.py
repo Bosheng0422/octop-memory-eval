@@ -70,7 +70,12 @@ def datasets(root):
                 info["dataset"] == key
                 and profile.accepts_mode(info["mode"])
                 and info["file"] == name
+                and not folder.is_symlink()
+                and not (folder / name).is_symlink()
                 and (folder / name).is_file()
+                and (folder / name).stat().st_size > 0
+                and type(info["units"]) is int
+                and info["units"] > 0
                 and (key != "longmemeval-v2" or (folder / "history.jsonl").is_file())
             ):
                 row.update(
@@ -170,6 +175,11 @@ def describe(root, run_id):
         overrides=meta.get("overrides"),
         extraction=meta.get("extraction"),
         extractor_usage=meta.get("extractor_usage"),
+        units=meta.get("workload", {}).get("units")
+        or len(meta.get("unit_ids") or [])
+        or None,
+        workers=meta.get("workers"),
+        score_workers=summary.get("score_workers"),
         sessions=meta.get("sessions"),
         checkpoints=bool(meta.get("checkpoints")),
         can_resume=has_boundaries(path),
@@ -287,22 +297,19 @@ def _with_progress(item, job):
     return item
 
 
-def runs(root, job=None):
+def runs(root, job=None, *, jobs=()):
+    live = {j["run"]: j for j in (jobs if job is None else [job])}
     result = []
     for area in ("runs", "reports"):
         for file in (root / area).glob("*/manifest.json"):
             try:
-                result.append(
-                    _with_progress(describe(root, f"{area}/{file.parent.name}"), job)
-                )
+                run_id = f"{area}/{file.parent.name}"
+                result.append(_with_progress(describe(root, run_id), live.get(run_id)))
             except (ValueError, KeyError, OSError, TypeError, AttributeError):
                 continue  # preparing, partially written or from a different tool
-    partial = snapshot(root, job)
-    if partial:
-        result.append(partial)
     known = {r["id"] for r in result}
     area = root / "runs"
-    for folder in {
+    for folder in {root / rid for rid in live} | {
         p.parent
         for name in ("progress.json", "extraction.json")
         for p in area.glob("*/" + name)
@@ -311,7 +318,7 @@ def runs(root, job=None):
         if run_id in known:
             continue
         try:
-            item = snapshot(root, saved_job(root, run_id))
+            item = snapshot(root, live.get(run_id) or saved_job(root, run_id))
             if item:
                 result.append(item)
         except (ValueError, KeyError, OSError, TypeError, AttributeError):

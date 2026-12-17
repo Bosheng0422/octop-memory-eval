@@ -567,6 +567,7 @@ function changesTable() {
 }
 
 function repeatBenchmark(r) {
+  if (busyDataset(r.dataset)) return toast("该数据集已有任务正在执行，请选择其他数据集。", true);
   const d = dataset(r.dataset);
   if (!r.can_repeat || !canRun(d) || r.source !== d.sha256 || r.history_source !== d.history_sha256 || r.units > d.units)
     return toast("本地数据与原运行不一致，请先核对数据集。", true);

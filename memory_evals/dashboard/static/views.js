@@ -45,7 +45,7 @@ function datasetRows() {
         )}</td><td>${num(d.counts.sessions)}</td><td>${num(
           d.counts.queries ?? d.counts.tasks,
         )}</td><td>${btn("dataset", "详情", "link", `data-key="${esc(d.key)}"`)}${
-          canRun(d) ? btn("new", "新建评测", "light small", `data-key="${esc(d.key)}"`) : ""
+          canRun(d) ? datasetAction(d) : ""
         }</td></tr>`,
     )
     .join("");
@@ -55,6 +55,23 @@ function datasetRows() {
         body,
       )
     : '<p class="empty">未找到匹配的数据集</p>';
+}
+function datasetAction(d) {
+  const job = jobs().find((j) => activeJob(j) && j.dataset === d.key);
+  return job
+    ? btn("logs", "实时日志", "light small", `data-id="${esc(job.run)}"`)
+    : btn("new", "新建评测", "light small", `data-key="${esc(d.key)}"`);
+}
+function prepareInstructions(d) {
+  if (d.key === "personamem") return "make setup-personamem";
+  // Only publish a dataset if preparation succeeded. Failed imports may leave empty files.
+  return [
+    "mkdir -p datasets/prepared",
+    `test ! -e datasets/prepared/${d.key}`,
+    'stage=$(mktemp -d datasets/import-XXXXXX)',
+    `.venv/bin/python -m memory_evals prepare ${d.key} --full --out "$stage/data"`,
+    `mv "$stage/data/${d.key}" datasets/prepared/`,
+  ].join(" &&\\\n  ");
 }
 function showDataset(d) {
   const rs = state.runs.filter((r) => r.dataset === d.key);
@@ -79,21 +96,9 @@ function showDataset(d) {
  }
  ${
    !d.ready
-     ? `<p>准备本地数据</p><pre>${
-         d.key === "personamem"
-           ? "make setup-personamem"
-           : ".venv/bin/python -m memory_evals prepare " +
-             esc(d.key) +
-             " --full --out datasets/import-" +
-             esc(d.key) +
-             "\nmkdir -p datasets/prepared\ntest ! -e datasets/prepared/" +
-             esc(d.key) +
-             " &amp;&amp; mv datasets/import-" +
-             esc(d.key) +
-             "/" +
-             esc(d.key) +
-             " datasets/prepared/"
-       }</pre>`
+     ? `<p>先将原始数据放到 datasets/raw/ 下对应的目录，再从仓库根目录执行以下命令。准备完成后面板会自动刷新。</p>
+       ${d.key === "longmemeval-s" ? '<p>需要 <a href="https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/tree/main" target="_blank" rel="noopener noreferrer">LongMemEval-S 原始文件</a>，路径为 datasets/raw/data/longmemeval-cleaned/longmemeval_s_cleaned.json。</p>' : ""}
+       <pre>${esc(prepareInstructions(d))}</pre>`
      : ""
  }
  ${
@@ -112,7 +117,7 @@ function showDataset(d) {
      : ""
  }${d.ready ? jsonBlock({ counts: d.counts, sha256: d.sha256 }, "数据统计与校验值") : ""}</div>
  <div class="modal-foot">${btn("close", "关闭")}${
-   canRun(d) ? btn("new", icon("plus") + "新建评测", "primary", `data-key="${esc(d.key)}"`) : ""
+   canRun(d) ? datasetAction(d) : ""
  }</div>`,
   );
 }
@@ -602,14 +607,15 @@ function progressView(j, controls = true) {
  }
  ${
    live
-     ? btn("cancel", "停止任务", "small", j.status === "stopping" ? "disabled" : "")
-     : ib("dismiss", "close", "关闭通知")
+     ? btn("cancel", "停止任务", "small", `data-id="${esc(j.id)}" ${j.status === "stopping" ? "disabled" : ""}`)
+     : ib("dismiss", "close", "关闭通知", `data-id="${esc(j.id)}"`)
  }</div>`
     : "";
   const extra = [
     j.reasoning ? `提炼推理 · ${esc(reasoningLabel(j.reasoning))}` : "",
     n ? `已完成单元 ${num(j.units_done ?? (reuse || success ? total.units : 0))} / ${num(total.units)}` : "",
     j.workers ? `回放并发 ${num(j.workers)}` : "",
+    j.score_workers ? `判分并发 ${num(j.score_workers)}` : "",
     live && j.active_units?.length ? `正在回放单元 ${j.active_units.join("、")}` : "",
     j.workers > 1 && n ? `按序写入 ${num(j.sessions)} / ${num(n)} 场` : "",
     total.turns ? `消息 ${num(j.turns || 0)} / ${num(total.turns)}` : "",

@@ -120,13 +120,14 @@ def handler_for(app):
                 elif url.path == "/api/versions":
                     return self.send(app.engines.catalog())
                 elif url.path == "/api/state":
-                    job = app.status()
+                    jobs = app.jobs()
                     return self.send(
                         dict(
                             datasets=artifacts.datasets(app.root),
-                            runs=artifacts.runs(app.root, job),
+                            runs=artifacts.runs(app.root, jobs=jobs),
                             models=app.config(),
-                            job=job,
+                            job=jobs[0] if jobs else None,
+                            jobs=jobs,
                             version=version("octop-memory"),
                             engines=app.engines.installed(app.models["extractor"]),
                             native_defaults=native_defaults(),
@@ -146,6 +147,10 @@ def handler_for(app):
                     )
                 elif url.path == "/api/job":
                     return self.send(app.status())
+                elif url.path == "/api/jobs":
+                    return self.send(
+                        dict(jobs=app.jobs(), datasets=artifacts.datasets(app.root))
+                    )
                 elif url.path == "/api/plan":
                     q = parse_qs(url.query)
                     key = q["dataset"][0]
@@ -172,8 +177,8 @@ def handler_for(app):
                     return self.send(plan)
                 elif url.path == "/api/progress":
                     run_id = parse_qs(url.query)["id"][0]
-                    job = app.status()
-                    if job and job["run"] == run_id:
+                    job = app.status(run_id)
+                    if job:
                         path = app.root / run_id
                         if not path.exists():
                             return self.send(dict(job=job, lines=job["recent"]))
@@ -185,7 +190,9 @@ def handler_for(app):
                     q = parse_qs(url.query)
                     n = int(q["n"][0]) if url.path == "/api/session" else None
                     return self.send(
-                        artifacts.inspect_run(app.root, q["id"][0], n, app.status())
+                        artifacts.inspect_run(
+                            app.root, q["id"][0], n, app.status(q["id"][0])
+                        )
                     )
                 raise FileNotFoundError
             except FileNotFoundError:

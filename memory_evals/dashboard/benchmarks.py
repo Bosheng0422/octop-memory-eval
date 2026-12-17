@@ -328,7 +328,7 @@ def _pins(app):
 def catalog(app):
     pins = _pins(app)
     rows = []
-    for run in artifacts.runs(app.root, app.status()):
+    for run in artifacts.runs(app.root, jobs=app.jobs()):
         if run["system"] != "octop":
             continue
         try:
@@ -410,7 +410,7 @@ def _integrity_error(record, sessions, questions):
 
 
 def _details(app, run_id):
-    data = artifacts.inspect_run(app.root, run_id, job=app.status())
+    data = artifacts.inspect_run(app.root, run_id, job=app.status(run_id))
     if data["run"]["system"] != "octop":
         raise ValueError("仅比较 Octop Memory 运行")
     record, checks, native = _record(app.root, data["run"])

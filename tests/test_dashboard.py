@@ -89,7 +89,7 @@ class DashboardTests(unittest.TestCase):
         deadline = time.monotonic() + 20
         while self.app.status()["status"] == "running" and time.monotonic() < deadline:
             time.sleep(0.05)
-        if self.app.process is not None:
+        if self.app.active:
             self.app.cancel(job["id"])
             self.fail("CLI job timed out")
         self.assertEqual(self.app.status()["status"], "done", self.app.status())
@@ -227,7 +227,7 @@ class DashboardTests(unittest.TestCase):
         opts = dict(
             action="offline", dataset="locomo", limit=2, k=5, system="full-context"
         )
-        for n in [0, 9, True, 1.1, "2.0", None]:
+        for n in [0, 17, True, 1.1, "2.0", None]:
             self.assertEqual(
                 request(self.app, "/api/start", dict(opts, workers=n))[0], 400
             )
@@ -248,6 +248,130 @@ class DashboardTests(unittest.TestCase):
             meta["unit_ids"],
         )
         self.assertIn("单元 2 ·", (self.root / rid / "progress.log").read_text())
+
+    def test_live_jobs_are_independent_by_dataset_and_worker_limit(self):
+        prepare_fixture(self.root)
+        opts = dict(action="run", system="no-memory", limit=0, workers="16")
+        code, state = request(self.app, "/api/state")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(state)["max_workers"], 16)
+        folder = self.root / "datasets/prepared/longmemeval-s"
+        folder.mkdir()
+        data = folder / "cases.jsonl"
+        data.touch()
+        dump(
+            folder / "manifest.json",
+            dict(
+                dataset="longmemeval-s",
+                mode="session",
+                file=data.name,
+                units=16,
+                counts={"sessions": 16},
+            ),
+        )
+        self.assertEqual(
+            request(self.app, "/api/plan?dataset=longmemeval-s&limit=16")[0], 400
+        )
+        data.write_text("".join(json.dumps(dict(user=i)) + "\n" for i in range(16)))
+        first, second = Mock(), Mock()
+        with (
+            patch(
+                "memory_evals.dashboard.jobs.subprocess.Popen",
+                side_effect=[first, second],
+            ) as launch,
+            patch("memory_evals.dashboard.jobs.threading.Thread.start"),
+            patch.object(self.app, "_stop") as stop,
+        ):
+
+            def submit(dataset):
+                code, result = request(
+                    self.app, "/api/start", dict(opts, dataset=dataset)
+                )
+                self.assertEqual(code, 202)
+                return json.loads(result)
+
+            self.assertEqual(
+                request(
+                    self.app,
+                    "/api/start",
+                    dict(opts, dataset="longmemeval-s", workers=17),
+                )[0],
+                400,
+            )
+            a = submit("longmemeval-s")
+            args = launch.call_args.args[0]
+            self.assertEqual(args[args.index("--workers") + 1], "16")
+            self.assertEqual((a["workers"], a["score_workers"]), (16, 16))
+            b = submit("locomo")
+            self.assertEqual(b["workers"], 1)
+            self.assertEqual(
+                request(self.app, "/api/start", dict(opts, dataset="locomo"))[0], 400
+            )
+            self.assertEqual(launch.call_count, 2)
+            self.assertEqual(
+                json.loads(request(self.app, "/api/job")[1])["id"], b["id"]
+            )
+            for job in (a, b):
+                rid = job["run"]
+                self.assertEqual(
+                    json.loads(request(self.app, "/api/progress?id=" + rid)[1])["job"][
+                        "id"
+                    ],
+                    job["id"],
+                )
+                (self.root / rid).mkdir(parents=True)
+                self.app.active[job["id"]][1].record("unit test", force=True)
+            live = json.loads(request(self.app, "/api/state")[1])
+            self.assertEqual(
+                {r["id"]: r["status"] for r in live["runs"]},
+                {a["run"]: "running", b["run"]: "running"},
+            )
+            self.assertEqual(request(self.app, "/api/cancel", dict(id=a["id"]))[0], 200)
+            stop.assert_called_once_with(first)
+            jobs = json.loads(request(self.app, "/api/jobs")[1])["jobs"]
+            self.assertEqual(
+                [(j["id"], j["status"]) for j in jobs],
+                [(b["id"], "running"), (a["id"], "stopping")],
+            )
+            first.stdout = io.StringIO("")
+            first.wait.return_value = -15
+            self.app._monitor(*self.app.active[a["id"]])
+            self.assertEqual(self.app.status()["id"], b["id"])
+            self.assertEqual(
+                json.loads(request(self.app, "/api/progress?id=" + a["run"])[1])["job"][
+                    "status"
+                ],
+                "cancelled",
+            )
+            self.assertEqual(request(self.app, "/api/cancel", dict(id=a["id"]))[0], 400)
+            self.app.terminate()
+            stop.assert_called_with(second)
+
+    def test_existing_personamem_replay_can_request_sixteen_scoring_workers(self):
+        folder = self.root / "runs/existing"
+        folder.mkdir(parents=True)
+        (folder / "replay.jsonl").touch()
+        dump(
+            folder / "manifest.json",
+            dict(
+                dataset="personamem",
+                sessions=32,
+                workload=dict(units=32, sessions=32, queries=32, turns=32),
+            ),
+        )
+        with (
+            patch("memory_evals.dashboard.jobs.subprocess.Popen") as launch,
+            patch("memory_evals.dashboard.jobs.threading.Thread.start"),
+        ):
+            opts = dict(action="score", source="runs/existing")
+            self.assertEqual(
+                request(self.app, "/api/start", dict(opts, workers=17))[0], 400
+            )
+            job = self.app.start(dict(opts, workers=16))
+            args = launch.call_args.args[0]
+            self.assertEqual(args[args.index("--workers") + 1], "16")
+            self.assertEqual(job["score_workers"], 16)
+            self.assertEqual(set(job["models"]), {"reader", "judge"})
 
     def test_parallel_progress_counts_out_of_order_events_once(self):
         job = dict(
@@ -741,7 +865,7 @@ class DashboardTests(unittest.TestCase):
                 )
                 self.assertEqual(job["reasoning"], mode or "inherit")
                 self.assertNotIn("reasoning", restored.models["extractor"])
-                restored.process = None
+                restored.active.clear()
             job = restored.start(dict(data, system="full-context", reasoning="high"))
             self.assertNotIn("reasoning", job)
             args = popen.call_args.args[0]

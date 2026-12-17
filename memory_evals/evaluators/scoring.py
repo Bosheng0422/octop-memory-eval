@@ -103,12 +103,14 @@ def assess_questions(
         )
 
 
-def assess(rows, judge, support_client=None, mode="turn", *, reader=None, saved=None):
+def assess(
+    rows, judge, support_client=None, mode="turn", *, reader=None, saved=None, start=1
+):
     previous = None
     active = {}
     raw = {}
     candidate_sources = set()
-    for index, row in enumerate(rows, 1):
+    for index, row in enumerate(rows, start):
         progress.emit("storage", index=index, points=len(row["points"]))
         if row["user"] != previous:
             active.clear()
@@ -218,17 +220,25 @@ def score(
     personamem_raw=None,
     mcq_only=False,
     source=None,
+    workers=1,
 ):
+    if type(workers) is not int or not 1 <= workers <= progress.MAX_WORKERS:
+        raise ValueError(f"Expected 1–{progress.MAX_WORKERS} scoring workers")
     if source is not None:
         if offline:
             raise ValueError("PersonaMem V1 requires an answering model")
         _copy_replay(source, out)
     info = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
-    if progress.ENABLED:
-        progress.emit("scoring", **progress.replay_workload(out, info))
     profile = PROFILES[info["dataset"]]
     mode = profile.mode
     semantic = mode == "fact"
+    # HaluMem's fact judge owns a single append-only evidence cache.
+    if semantic:
+        workers = 1
+    if progress.ENABLED or workers > 1:
+        plan = progress.replay_workload(out, info)
+        workers = min(workers, plan["units"])
+        progress.emit("scoring", workers=workers, **plan)
     mcq = mode == "mcq"
     if mcq_only and not mcq:
         raise ValueError("--mcq-only is only available for PersonaMem V1")
@@ -275,23 +285,28 @@ def score(
         )
     )
     with (
-        (out / "replay.jsonl").open(encoding="utf-8") as stream,
+        (out / "replay.jsonl").open("rb") as stream,
         (out / "scores.tmp").open("w", encoding="utf-8") as detail,
     ):
+        if workers > 1:
+            from .parallel import assess_parallel
+
+            records = assess_parallel(
+                stream, workers, mode, support_client, reader, saved
+            )
+        else:
+            records = assess(
+                map(json.loads, stream),
+                judge,
+                support_client,
+                mode,
+                reader=reader,
+                saved=saved,
+            )
 
         def scored():
             i = 0
-            for i, record in enumerate(
-                assess(
-                    map(json.loads, stream),
-                    judge,
-                    support_client,
-                    mode,
-                    reader=reader,
-                    saved=saved,
-                ),
-                1,
-            ):
+            for i, record in enumerate(records, 1):
                 print(
                     json.dumps(record, ensure_ascii=False),
                     file=detail,
@@ -317,6 +332,7 @@ def score(
     )
     summary.update(
         run=info,
+        score_workers=workers,
         unit={
             "fact": "memory_point",
             "turn": "dialogue_id_proxy",

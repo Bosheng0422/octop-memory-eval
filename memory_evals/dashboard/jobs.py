@@ -98,8 +98,8 @@ class Dashboard:
         self.file = self.folder / "models.json"
         self.key_file = root / ".eval-secrets" / "dashboard.json"
         self.lock = threading.RLock()
-        self.process = None
-        self.job = None
+        self.active = {}
+        self.last_job = None
         if self.file.exists():
             data = json.loads(self.file.read_bytes())
         else:
@@ -207,11 +207,17 @@ class Dashboard:
             self.models, self.keys = models, keys
             return self.config()
 
-    def status(self):
+    def jobs(self):
+        """Newest active task first. Keep the final notification when idle."""
         with self.lock:
-            if self.job is None:
-                return None
-            return dict(self.job)
+            if self.active:
+                return [dict(t.job) for _, t in reversed(self.active.values())]
+            return [dict(self.last_job)] if self.last_job else []
+
+    def status(self, run_id=None):
+        return next(
+            (j for j in self.jobs() if run_id is None or j["run"] == run_id), None
+        )
 
     def _env(self, roles):
         env = {
@@ -265,8 +271,6 @@ class Dashboard:
 
     def start(self, data):
         with self.lock:
-            if self.process is not None:
-                raise ValueError("有任务正在执行，请等待完成或先停止")
             resume = data["action"] == "resume"
             if resume:
                 data = self._resume_request(data)
@@ -275,6 +279,14 @@ class Dashboard:
             python = Path(sys.executable)
             roles = []
             job_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:5]
+            requested = data.get("workers", 1)
+            if (
+                type(requested) not in (int, str)
+                or not str(requested).isdecimal()
+                or not 1 <= int(requested) <= MAX_WORKERS
+            ):
+                raise ValueError(f"并发数应为 1 到 {MAX_WORKERS} 的整数")
+            workers = int(requested)
             if action == "score":
                 run_id = data["source"]
                 run = describe(self.root, run_id)
@@ -305,6 +317,9 @@ class Dashboard:
                     raise ValueError("不对符号链接文件执行判分")
                 args = ["score"]
                 key = run["dataset"]
+                workers = min(workers, run.get("units") or workers)
+                if run["mode"] == "fact" and workers > 1:
+                    raise ValueError("HaluMem 的事实判分需串行执行")
                 if upgrade:
                     args += ["--source", str(folder)]
                     run_id = f"runs/{key}-{job_id}"
@@ -344,14 +359,7 @@ class Dashboard:
                 ):
                     raise ValueError("评测单元数应为整数")
                 limit = int(data["limit"])
-                requested = data.get("workers", 1)
-                if (
-                    type(requested) not in (int, str)
-                    or not str(requested).isdecimal()
-                    or not 1 <= int(requested) <= MAX_WORKERS
-                ):
-                    raise ValueError(f"回放并发数应为 1 到 {MAX_WORKERS} 的整数")
-                workers = min(int(requested), limit or selected["units"])
+                workers = min(workers, limit or selected["units"])
                 if not 1 <= k <= 100 or not 0 <= limit <= selected["units"]:
                     raise ValueError("Top K 或评测单元数超出范围")
                 if action not in ("run", "replay", "offline"):
@@ -390,13 +398,15 @@ class Dashboard:
                         args.append("--checkpoints")
                 if limit:
                     args += ["--users", str(limit)]
-                args += ["--workers", str(workers)]
                 if action == "replay":
                     args.append("--replay-only")
                 elif action == "offline":
                     args.append("--offline-score")
                 elif selected["mode"] != "trace":
                     roles.append("judge")
+            if any(t.job["dataset"] == key for _, t in self.active.values()):
+                raise ValueError("该数据集已有任务正在执行，可选择其他数据集")
+            args += ["--workers", str(workers)]
             if key == "personamem" and action in ("score", "run"):
                 roles.append("reader")
                 if data.get("mcq_only") and "judge" in roles:
@@ -423,7 +433,7 @@ class Dashboard:
                 encoding="utf-8",
                 errors="replace",
             )
-            self.job = dict(
+            job = dict(
                 id=job_id,
                 run=run_id,
                 dataset=key,
@@ -440,57 +450,67 @@ class Dashboard:
                 models={role: config[role]["model"] for role in config},
             )
             if action == "score":
-                self.job["score_source"] = data["source"]
+                job["score_source"] = data["source"]
+            if action != "replay":
+                job["score_workers"] = 1 if PROFILES[key].mode == "fact" else workers
             if engine and engine["reasoning_modes"]:
-                self.job["reasoning"] = mode
+                job["reasoning"] = mode
             if action != "score":
-                self.job.update(
+                job.update(
                     workers=workers,
                     dataset_units=selected["units"],
                     selected_units=limit or selected["units"],
                 )
             if resume:
-                self.job.update(
+                job.update(
                     resume_session=data["from_session"], resume_source=data["source"]
                 )
-            self.process = process
-            self.tracker = Tracker(self.root, self.job)
-            threading.Thread(target=self._monitor, args=(process,), daemon=True).start()
-            return self.status()
+            tracker = Tracker(self.root, job)
+            self.active[job_id] = process, tracker
+            threading.Thread(
+                target=self._monitor, args=(process, tracker), daemon=True
+            ).start()
+            return dict(job)
 
-    def _monitor(self, process):
+    def _monitor(self, process, tracker):
         last = ""
         with process.stdout as stream:
             for line in stream:
                 with self.lock:
-                    if not self.tracker.consume(line):
+                    if not tracker.consume(line):
                         # Raw stdout/stderr may contain model payloads. Retain only
                         # the final line in memory to classify errors on exit.
                         last = line.strip()[:1024] or last
         code = process.wait()
         with self.lock:
-            self.tracker.finish(code, last)
-            self.process = None
+            tracker.finish(code, last)
+            self.last_job = tracker.job
+            del self.active[tracker.job["id"]]
 
     def cancel(self, job_id):
         with self.lock:
-            if self.process is None or self.job["id"] != job_id:
+            if job_id not in self.active:
                 raise ValueError("任务已结束")
-            self.job["status"] = "stopping"
-            self.tracker.record("正在停止工作进程")
-            self.terminate()
-            return self.status()
+            process, tracker = self.active[job_id]
+            tracker.job["status"] = "stopping"
+            tracker.record("正在停止工作进程")
+            self._stop(process)
+            return dict(tracker.job)
 
     def terminate(self):
-        """Stop the entire isolated job, including all spawned replay workers."""
+        """Stop every job on dashboard shutdown, including spawned workers."""
         with self.lock:
-            process = self.process
-            if process is None or process.poll() is not None:
-                return
-            try:
-                if os.name == "posix":
-                    os.killpg(process.pid, signal.SIGTERM)
-                else:
-                    process.terminate()
-            except ProcessLookupError:
-                pass
+            for process, _ in self.active.values():
+                self._stop(process)
+
+    @staticmethod
+    def _stop(process):
+        if process.poll() is not None:
+            return
+        try:
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGTERM)
+            else:
+                process.terminate()
+        except ProcessLookupError:
+            pass

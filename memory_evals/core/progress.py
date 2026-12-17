@@ -7,7 +7,7 @@ from collections import Counter
 from functools import lru_cache
 from itertools import islice
 
-MAX_WORKERS = 8
+MAX_WORKERS = 16
 PREFIX = "@memory-eval "
 # Set only in isolated replay processes, never in the dashboard or the parent.
 _worker_unit = None

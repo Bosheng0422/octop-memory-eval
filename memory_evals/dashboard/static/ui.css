@@ -1558,11 +1558,15 @@ pre {
 .recent-panel {
   padding: 20px 24px;
   overflow-wrap: anywhere;
+  margin-bottom: 20px;
 }
-#recentLines {
+.recent-lines {
   line-height: 2.15;
   margin-top: 16px;
   font-size: 13px;
+}
+#scope-presets {
+  flex-wrap: wrap;
 }
 .job-panel {
   margin-bottom: 22px;

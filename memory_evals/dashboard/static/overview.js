@@ -4,9 +4,9 @@ const canScore = (r) =>
   (r.status === "replayed" || (r.dataset === "personamem" && r.status === "complete" && !r.mcq_accuracy)) &&
   !r.qa &&
   r.mode !== "trace" &&
-  !((state.job?.score_source || state.job?.run) === r.id && ["running", "stopping"].includes(state.job.status));
+  !busyDataset(r.dataset);
 function resumeButton(n, style = "light small") {
-  if (!current.run.can_resume || (state.job && activeJob(state.job))) return "";
+  if (!current.run.can_resume || busyDataset(current.run.dataset)) return "";
   return btn("resume", `从 ${sid(n)} 续跑`, style, `data-n="${n}"`);
 }
 function resumeNotice(r) {

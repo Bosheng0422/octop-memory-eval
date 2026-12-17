@@ -204,7 +204,10 @@ function updateReasoning(octop, engine) {
 function openNew(key, mode = "inherit", version = defaultVersion()) {
   const engine = installedEngine(version);
   if (!engine) return toast("请先在版本管理中安装选定版本", true);
-  const allowed = state.datasets.filter(canRun);
+  const allowed = state.datasets.filter((d) => canRun(d) && !busyDataset(d.key));
+  if ((key && busyDataset(key)) || (!allowed.length && jobs().some(activeJob)))
+    return toast("数据集正在执行任务，可在「数据集」中查看进度。");
+  if (key && !allowed.some((d) => d.key === key)) return toast("该数据集尚未就绪，请检查本地数据。", true);
   const choice = key || allowed.find((d) => d.key === "personamem")?.key || allowed[0]?.key;
   if (!allowed.length)
     return show(
@@ -249,9 +252,10 @@ function openNew(key, mode = "inherit", version = defaultVersion()) {
    "先跑前几个单元",
    input("limit", 1, 'type="number" id="limit" min="1" required'),
  )}
- ${field("回放并发数", '<select id="workers" name="workers"></select>')}
+ ${field(state.jobs ? "评测并发数" : "回放并发数", '<select id="workers" name="workers" aria-describedby="worker-help"></select>')}
  ${field("Top K", input("k", "", 'type="number" min="1" max="100"'))}</div>
- <small id="worker-help"></small>
+ <small id="worker-help" aria-live="polite"></small>
+ <button type="button" data-do="workerPreset" id="worker-preset" class="link" hidden></button>
  <div id="scope" aria-live="polite"></div>
  </section>
  <label class="check" id="ckbox"><input name="checkpoints" type="checkbox" checked>${state.session_resume ? "保存会话恢复点和提问前快照（占用额外磁盘）" : "保留提问前的 SQLite 快照"}</label>
@@ -278,8 +282,9 @@ function updateNew(change) {
       " 道题";
     $("#limit").max = d.units;
     $("#limit").value = 1;
+    $("#workers").innerHTML = workerOptions(Math.min(state.max_workers || 1, d.units));
     $("#scope-total").textContent = `共 ${num(d.units)} 个单元`;
-    $("#scope-presets").innerHTML = [1, 5, 10].filter((n) => n < d.units).concat(d.units)
+    $("#scope-presets").innerHTML = [1, 5, 10, 16].filter((n) => n < d.units).concat(d.units)
       .map((n) => btn("scopePreset", n === d.units ? "全部" : "前 " + n, "", `data-n="${n}"`)).join("");
     $("#phase").innerHTML = opts(
       [
@@ -305,10 +310,6 @@ function updateNew(change) {
     button.classList.toggle("on", active);
     button.setAttribute("aria-pressed", String(active));
   }
-  const workers = $("#workers");
-  const cap = Math.min(state.max_workers || 1, d.units, Math.max(1, Math.floor(limit)));
-  const choice = change ? 1 : Math.min(Number(workers.value) || 1, cap);
-  workers.innerHTML = opts(Array.from({ length: cap }, (_, i) => [i + 1, i ? `${i + 1} 个进程` : "1 · 串行"]), choice);
   updateWorkerHelp();
   previewScope(d);
   const parts = [
@@ -331,70 +332,80 @@ function updateNew(change) {
         : " 本次不判分，结束后可追加判分。"
       : " 回放结束后统一判分并生成报告。");
 }
+function workerOptions(cap, choice = 1) {
+  return opts(Array.from({ length: cap }, (_, i) => [i + 1, i ? `${i + 1} 个进程` : "1 · 串行"]), choice);
+}
 function updateWorkerHelp() {
   const workers = Number($("#workers").value);
-  const count = Number($("#limit").value);
-  $("#worker-help").textContent = count <= 1
-    ? "选中多个单元后可设置并发。每个单元内的会话按顺序回放。"
-    : workers === 1
-    ? "当前逐个回放。提高并发数可同时处理多个独立单元。"
-    : `本次最多同时回放 ${workers} 个单元。单元内按会话顺序执行。${$("#system").value === "octop" ? "高并发可能触发模型限流。" : ""}`;
+  const d = dataset($("#datasetPick").value);
+  const max = Math.min(state.max_workers || 1, d.units);
+  const limit = Number($("#limit").value);
+  const preset = $("#worker-preset");
+  if (!$("#limit").checkValidity()) {
+    preset.hidden = true;
+    $("#worker-help").textContent = `请选择 1 到 ${num(d.units)} 个单元。`;
+    return;
+  }
+  // Selecting a process limit must never expand a potentially billable run.
+  const target = workers > limit ? workers : max;
+  preset.hidden = Math.min(workers, limit) === max;
+  preset.dataset.n = target;
+  preset.textContent = limit < target
+    ? `选前 ${target} 个单元，用 ${target} 个进程`
+    : `使用 ${target} 个进程`;
+  const grading = $("#phase").value !== "replay";
+  const help = limit < workers
+    ? `只选了 ${limit} 个独立单元，本次最多使用 ${limit} 个进程。`
+    : `本次使用 ${workers} 个进程，数据集上限为 ${max}。单元内按会话顺序执行。`;
+  $("#worker-help").textContent = help + (grading
+    ? d.mode === "fact" || !state.jobs ? "判分阶段串行执行。" : "回放和判分阶段使用相同并发数。"
+    : "") + (Math.min(workers, limit) > 1 ? "高并发可能触发模型限流。" : "");
 }
-function jobBanner(job) {
+let pollVersion = 0;
+function jobBanner() {
   clearTimeout(jobTimer);
-  const area = $("#progress");
-  if (!job || job.id === dismissed) {
-    area.innerHTML = "";
-    return;
+  ++pollVersion;
+  const list = jobs();
+  $("#progress").innerHTML = list.filter((j) => j.id !== dismissed).map((j) => progressView(j)).join("");
+  for (const node of document.querySelectorAll(".recent-lines")) {
+    const job = list.find((j) => j.id === node.dataset.job);
+    if (job) node.textContent = job.recent.join("\n");
   }
-  const active = ["running", "stopping"].includes(job.status);
-  if (job.phase) {
-    area.innerHTML = progressView(job);
-    if (active && $("#recentLines")) $("#recentLines").textContent = job.recent.join("\n");
-    if (active) jobTimer = setTimeout(poll, 1800);
-    return;
-  }
-  area.innerHTML = `<div class="banner ${job.status === "failed" ? "fail" : ""}"><div><b>${esc(
-    dataset(job.dataset)?.name,
-  )} · ${
-    {
-      running: "执行中",
-      stopping: "正在停止",
-      done: "已完成",
-      failed: "执行失败",
-      cancelled: "已停止",
-    }[job.status]
-  }</b><span>${esc(job.message)}</span><small>${esc(job.run)}</small></div><div class="actions">
- ${
-   job.sessions || job.status === "done"
-     ? btn("inspect", active ? "查看已回放产物" : "查看运行", "light", `data-id="${esc(job.run)}"`)
-     : ""
- }${
-   active
-     ? btn("cancel", "停止任务", "small", job.status === "stopping" ? "disabled" : "")
-     : ib("dismiss", "close", "关闭通知")
- }</div></div>`;
-  if (active) jobTimer = setTimeout(poll, 1800);
+  jobTimer = setTimeout(poll, list.some(activeJob) ? 1800 : 5000);
 }
 async function poll() {
+  clearTimeout(jobTimer);
+  const version = ++pollVersion;
   try {
-    const job = await api("job");
-    state.job = job;
-    jobBanner(job);
-    setHealth(true);
-    if (!job || !["running", "stopping"].includes(job.status)) {
+    const live = state.jobs ? await api("jobs") : { jobs: [await api("job")].filter(Boolean) };
+    if (version !== pollVersion) return;
+    const previous = jobs();
+    const changed = previous.length !== live.jobs.length || previous.some((j, i) =>
+      j.id !== live.jobs[i]?.id || j.status !== live.jobs[i]?.status);
+    const datasetChanged = live.datasets && JSON.stringify(live.datasets) !== JSON.stringify(state.datasets);
+    const refreshRuns = route() === "runs" && live.jobs.some(activeJob);
+    if (changed || refreshRuns) {
       const fresh = await api("state");
+      if (version !== pollVersion) return;
       state = fresh;
-      if (route() !== "models" && (!modal.open || $("#logText"))) {
-        if (job && fresh.runs.some((r) => r.id === job.run) && route() === "overview") {
-          selected = job.run;
-          reset();
-          tab = "questions";
-        }
-        await render();
-      }
+    } else {
+      if (state.jobs) state.jobs = live.jobs;
+      state.job = live.jobs[0] || null;
+      if (datasetChanged) state.datasets = live.datasets;
     }
+    jobBanner();
+    setHealth(true);
+    if (changed) {
+      if (!selected && state.job && !activeJob(state.job) && state.runs.some((r) => r.id === state.job.run)) {
+        selected = state.job.run;
+        reset();
+        tab = "questions";
+      }
+      if (route() !== "models" && (!modal.open || $("#logText") || !selected)) await render();
+    } else if (datasetChanged && route() === "datasets") dataPage();
+    else if (refreshRuns && route() === "runs" && $("#rows")) runRows();
   } catch {
+    if (version !== pollVersion) return;
     setHealth(false);
     jobTimer = setTimeout(poll, 5000);
   }
@@ -403,15 +414,15 @@ async function start(data) {
   const submit = modal.querySelector("button.primary");
   if (submit) submit.disabled = true;
   try {
-    state.job = await api("start", data);
+    const job = await api("start", data);
+    if (state.jobs) state.jobs = [job, ...state.jobs.filter((j) => activeJob(j) && j.id !== job.id)];
+    state.job = job;
     modal.close();
     dismissed = "";
-    jobBanner(state.job);
-    if (state.job.phase) {
-      selected = "";
-      if (route() !== "overview") location.hash = "overview";
-      else await render();
-    }
+    jobBanner();
+    selected = "";
+    if (route() !== "overview") location.hash = "overview";
+    else await render();
     window.scrollTo({ top: 0, behavior: "smooth" });
   } finally {
     if (submit) submit.disabled = false;
@@ -439,6 +450,11 @@ document.addEventListener("click", async (e) => {
     if (a.startsWith("bench") || a === "watchRun") return await onBenchmarkClick(a, target.dataset);
     if (a.startsWith("version")) return await versionAction(a, key);
     switch (a) {
+      case "workerPreset":
+        $("#limit").value = Math.max(Number($("#limit").value), Number(n));
+        $("#workers").value = n;
+        updateNew(false);
+        break;
       case "scopePreset":
         $("#limit").value = n;
         updateNew(false);
@@ -447,8 +463,8 @@ document.addEventListener("click", async (e) => {
         await sync();
         break;
       case "dismiss":
-        dismissed = state.job.id;
-        jobBanner(null);
+        dismissed = id;
+        jobBanner();
         break;
       case "logs":
         await openLogs(id);
@@ -465,6 +481,8 @@ document.addEventListener("click", async (e) => {
         location.hash = a === "to-data" ? "datasets" : "models";
         break;
       case "new":
+        state = await api("state");
+        jobBanner();
         openNew(key);
         break;
       case "save":
@@ -476,12 +494,16 @@ document.addEventListener("click", async (e) => {
       case "resetModels":
         modelPage();
         break;
-      case "cancel":
-        if (confirm("停止当前任务？已完成的文件将保留，未完成的回放不能判分。")) {
-          state.job = await api("cancel", { id: state.job.id });
-          jobBanner(state.job);
+      case "cancel": {
+        const job = jobs().find((j) => j.id === id);
+        if (job && confirm(`停止 ${dataset(job.dataset).name} 的任务？已完成的文件将保留。`)) {
+          const stopped = await api("cancel", { id });
+          if (state.jobs) state.jobs = state.jobs.map((j) => j.id === id ? stopped : j);
+          if (state.job?.id === id) state.job = stopped;
+          jobBanner();
         }
         break;
+      }
       case "resume": {
         const i = Number(n);
         const prefix = i ? `复用前 ${num(i)} 场的记录。` : "从第一场开始。";
@@ -501,13 +523,17 @@ document.addEventListener("click", async (e) => {
       case "score": {
         const mcq = current.run.dataset === "personamem";
         const upgrade = mcq && current.run.status === "complete";
+        const cap = Math.min(state.max_workers, current.run.units || state.max_workers);
+        const concurrency = state.jobs && current.run.mode !== "fact"
+          ? field("判分并发数", `<select id="scoreWorkers">${workerOptions(cap)}</select>`, "按独立单元并行，结果按回放顺序写入。高并发可能触发模型限流。")
+          : "";
         const models = upgrade
           ? `回答模型 ${state.models.reader.model}，复用已有充分性判分，另存一份运行记录`
           : mcq ? `回答模型 ${state.models.reader.model} 和辅助裁判 ${state.models.judge.model}` : state.models.judge.model;
         show(
           upgrade ? "补算四选一准确率" : mcq ? "追加四选一作答与诊断" : "追加语义判分",
           `<div class="modal-in"><p>复用 ${esc(current.run.name)} 的召回结果。使用${esc(models)}。不会重新提炼，可能产生模型费用。</p>
-          ${mcq && !upgrade ? '<label class="check"><input id="mcqOnly" type="checkbox">仅四选一作答，跳过辅助裁判</label>' : ""}</div><div class="modal-foot">${btn(
+          ${concurrency}${mcq && !upgrade ? '<label class="check"><input id="mcqOnly" type="checkbox">仅四选一作答，跳过辅助裁判</label>' : ""}</div><div class="modal-foot">${btn(
             "close",
             "取消",
           )}${btn("startScore", "确认判分", "primary")}</div>`,
@@ -515,13 +541,16 @@ document.addEventListener("click", async (e) => {
         break;
       }
       case "startScore":
-        await start({ action: "score", source: current.run.id, mcq_only: !!$("#mcqOnly")?.checked });
+        await start({ action: "score", source: current.run.id, workers: Number($("#scoreWorkers")?.value || 1), mcq_only: !!$("#mcqOnly")?.checked });
         break;
       case "dataset":
         showDataset(dataset(key));
         break;
       case "inspect":
-        if (id === state.job?.run) state = await api("state");
+        if (jobs().some((j) => j.run === id)) {
+          state = await api("state");
+          jobBanner();
+        }
         inspect(id);
         break;
       case "cumulative":

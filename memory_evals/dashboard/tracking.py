@@ -113,7 +113,7 @@ class Tracker:
             job.update(phase=phase, waiting=False)
         if self.worker_unit is not None:
             message = f"单元 {self.worker_unit} · {message}"
-        if job.get("workers", 1) > 1:
+        if job.get("workers", 1) > 1 or job.get("score_workers", 1) > 1:
             job["waiting"] = self.inflight > 0
         job.update(message=message, updated=now)
         stamp = datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
@@ -185,6 +185,7 @@ class Tracker:
             counts = f"{x['units']} 个单元 · {x['sessions']} 场会话 · {x['turns']} 条消息 · {x['queries']} 道题"
             if event == "scoring":
                 j.update(
+                    score_workers=x.get("workers", 1),
                     extracted=x["sessions"],
                     units_done=x["units"],
                     sessions=x["sessions"],
@@ -256,6 +257,9 @@ class Tracker:
             j["calls"] += 1
             j["waiting"] = True
             if j["phase"] == "grade":
+                if self.worker_unit is not None:
+                    self.record(f"等待判分请求返回 · 当前 {self.inflight} 个请求")
+                    return
                 target = (
                     f"第 {j['evaluated'] + 1} / {q} 题"
                     if j.get("in_question")
@@ -357,7 +361,12 @@ class Tracker:
             self.record(f"第 {x['index']} / {n} 场 · 核对存储证据", "grade")
         elif event == "question":
             j["in_question"] = True
-            self.record(f"第 {j['evaluated'] + 1} / {q} 题 · 检查召回与上下文", "grade")
+            self.record(
+                "检查召回与上下文"
+                if self.worker_unit is not None
+                else f"第 {j['evaluated'] + 1} / {q} 题 · 检查召回与上下文",
+                "grade",
+            )
         elif event in ("reading", "answered"):
             j["reading"] = event == "reading"
         elif event == "evaluated":

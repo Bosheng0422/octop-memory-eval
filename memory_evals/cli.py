@@ -119,13 +119,6 @@ def main():
     _add_role_args(run, "extractor", with_extractor_opts=True)
     run.add_argument("--users", type=positive)
     run.add_argument(
-        "--workers",
-        type=positive,
-        default=1,
-        choices=range(1, MAX_WORKERS + 1),
-        help="Independent replay processes (default 1). Sessions and grading remain ordered.",
-    )
-    run.add_argument(
         "--sessions",
         type=positive,
         help="Only for raw files; prepared inputs preserve their cutoffs",
@@ -161,6 +154,13 @@ def main():
         help="Copy a PersonaMem V1 replay into a new --out and reuse existing diagnostics",
     )
     for sub in (run, rescore):
+        sub.add_argument(
+            "--workers",
+            type=positive,
+            default=1,
+            choices=range(1, MAX_WORKERS + 1),
+            help="Processes for independent units (default 1). Fact grading stays serial.",
+        )
         _add_role_args(sub, "reader")
         sub.add_argument(
             "--personamem-raw",
@@ -301,6 +301,7 @@ def main():
                 reader_spec=reader_spec,
                 personamem_raw=args.personamem_raw,
                 mcq_only=args.mcq_only,
+                workers=args.workers,
                 source=getattr(args, "source", None),
             ),
             ensure_ascii=False,
