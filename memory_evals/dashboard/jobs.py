@@ -26,7 +26,7 @@ from .credentials import read_keys, save_keys, validated_key
 from .probe import probe_models
 from .tracking import Tracker
 
-ROLES = ("extractor", "judge")
+ROLES = ("extractor", "reader", "judge")
 
 
 def key_name(role, provider):
@@ -91,7 +91,8 @@ class Dashboard:
             data = json.loads(self.file.read_bytes())
         else:
             data = {}
-            for role in ROLES:
+        for role in ROLES:
+            if role not in data:
                 spec = resolve_model_spec(role)
                 data[role] = (
                     vars(spec) if spec.provider != "noop" else vars(ModelSpec(role))
@@ -142,7 +143,7 @@ class Dashboard:
     def probe(self, data):
         role = data["role"]
         if role not in ROLES:
-            raise ValueError("请选择提炼模型或裁判模型")
+            raise ValueError("请选择提炼、回答或裁判模型")
         cfg = settings(role, data)
         if role == "extractor":
             cfg = run_extractor(cfg, data.get("reasoning", "inherit"))
@@ -176,6 +177,8 @@ class Dashboard:
 
     def save(self, data):
         with self.lock:
+            # Older clients send only extractor and judge. Preserve the reader.
+            data = {"reader": self.models["reader"], **data}
             models = {role: settings(role, data[role]) for role in ROLES}
             keys = {}
             for role, cfg in models.items():
@@ -259,14 +262,19 @@ class Dashboard:
             if action == "score":
                 run_id = data["source"]
                 run = describe(self.root, run_id)
+                upgrade = (
+                    run["dataset"] == "personamem"
+                    and run["status"] == "complete"
+                    and not run.get("mcq_accuracy")
+                )
                 if (
                     run["qa"]
-                    or run["status"] != "replayed"
+                    or (run["status"] != "replayed" and not upgrade)
                     or run["mode"] in ("trace", "task")
                 ):
                     raise ValueError("只能给尚未判分的组件回放追加判分")
                 folder = self.root / run_id
-                if (folder / "scores.jsonl").exists():
+                if not upgrade and (folder / "scores.jsonl").exists():
                     raise ValueError("已有判分文件，请先核对原有结果")
                 if any(
                     (folder / name).is_symlink()
@@ -281,7 +289,11 @@ class Dashboard:
                     raise ValueError("不对符号链接文件执行判分")
                 args = ["score"]
                 key = run["dataset"]
-                roles = ["judge"]
+                if upgrade:
+                    args += ["--source", str(folder)]
+                    run_id = f"runs/{key}-{job_id}"
+                else:
+                    roles = ["judge"]
             else:
                 key = data["dataset"]
                 selected = next(
@@ -318,8 +330,12 @@ class Dashboard:
                     raise ValueError("未知运行模式")
                 if selected["mode"] == "trace" and action != "replay":
                     raise ValueError("此数据集仅可回放")
-                if action == "offline" and selected["mode"] in ("fact", "context"):
-                    raise ValueError("此数据集需要语义判分")
+                if action == "offline" and selected["mode"] in (
+                    "fact",
+                    "context",
+                    "mcq",
+                ):
+                    raise ValueError("此数据集需要模型判分")
                 run_id = f"runs/{key}-{job_id}"
                 args = [
                     "run",
@@ -353,6 +369,11 @@ class Dashboard:
                     args.append("--offline-score")
                 elif selected["mode"] != "trace":
                     roles.append("judge")
+            if key == "personamem" and action in ("score", "run"):
+                roles.append("reader")
+                if data.get("mcq_only") and "judge" in roles:
+                    roles.remove("judge")
+                    args.append("--mcq-only")
             env, config = self._env(roles)
             if "extractor" in config:
                 mode = data.get("reasoning", "inherit")
@@ -387,6 +408,8 @@ class Dashboard:
                 message="正在判分" if action == "score" else "正在准备数据",
                 models={role: config[role]["model"] for role in config},
             )
+            if action == "score":
+                self.job["score_source"] = data["source"]
             if "extractor" in config and supported_modes(config["extractor"]):
                 self.job["reasoning"] = mode
             if action != "score":

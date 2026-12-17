@@ -133,7 +133,7 @@ function runPage() {
 function runRows() {
   const rs = state.runs.filter(
     (r) =>
-      (!filter || filter === r.status) && match(r.name, runName(r), r.extractor, r.judge, r.system, r.version),
+      (!filter || filter === r.status) && match(r.name, runName(r), r.extractor, r.reader, r.judge, r.system, r.version),
   );
   const body = rs
     .map((r) => {
@@ -144,7 +144,7 @@ function runRows() {
       )}</b><small>${esc(r.name)}</small></td><td>${status(r.status)}</td><td>${runType(
         r,
       )}<small>${esc(r.system)}${r.version ? " · v" + esc(r.version) : ""}</small></td><td>${esc(r.extractor || "—")}<small>${esc(
-        r.judge || "—",
+        [r.reader, r.judge].filter(Boolean).join(" / ") || "—",
       )}</small></td><td>${pct(items[0]?.[1], total)}<small>${esc(label)}</small></td><td>${esc(
         date(r),
       )}</td><td>${r.has_log ? btn("logs", "日志", "link", `data-id="${esc(r.id)}"`) : ""}${btn(
@@ -157,7 +157,7 @@ function runRows() {
     .join("");
   $("#rows").innerHTML = body
     ? table(
-        ["数据集 / 运行", "状态", "评测方式", "提炼 / 裁判", "主指标", "更新时间", "操作"],
+        ["数据集 / 运行", "状态", "评测方式", "提炼 / 回答 / 裁判", "主指标", "更新时间", "操作"],
         body,
       )
     : '<p class="empty">未找到运行记录</p>';
@@ -203,6 +203,9 @@ function metrics() {
     ["提炼模型", r.extractor],
     ["回答模型", r.reader],
     ["裁判模型", r.judge],
+    ["回答模型调用", m?.reader_usage?.calls],
+    ["回答总 tokens", m?.reader_usage?.total_tokens],
+    ["复用历史充分性判分", m?.reused_sufficiency ? "是" : null],
     ["Top K", r.k == null ? null : `${r.k}${r.k_source === "octop-memory" ? "（库默认）" : r.k_source === "explicit" ? "（指定）" : ""}`],
     ["候选与情节输出预算", r.native_defaults ? budgetLabel(r.native_defaults.extraction_budget) : null],
     [r.resumed_from ? "本次新增提炼调用" : "提炼模型调用", r.extractor_usage?.calls],
@@ -233,6 +236,12 @@ function metrics() {
   } else if (m) {
     body =
       facts([
+        ...(r.mcq_accuracy ? [
+          ["四选一准确率（主指标）", fraction(r.mcq_accuracy)],
+          ["未解析（计错）", r.mcq_accuracy.unparsed],
+          ["含基础资料的题目", r.mcq_accuracy.with_profile],
+          ...Object.entries(m.mcq_by_kind || {}).map(([kind, value]) => [kind, fraction(value)]),
+        ] : []),
         ["原始消息捕获率", fraction(m.storage?.capture)],
         ["候选证据覆盖率", fraction(m.storage?.candidate_coverage)],
         ["原子证据覆盖率", fraction(m.storage?.atom_coverage)],
@@ -240,8 +249,8 @@ function metrics() {
         ["召回命中率", fraction(r.hit)],
         ["召回证据覆盖率", fraction(m.recall?.coverage)],
         ["上下文证据覆盖率", fraction(m.context?.coverage)],
-        ["上下文充分率", fraction(r.support)],
-        ["无效判分", r.support?.invalid],
+        [r.mcq_accuracy ? "上下文充分率（辅助）" : "上下文充分率", fraction(r.support)],
+        ["充分性判分无效", r.support?.invalid],
       ]) +
       '<p class="note">充分率衡量可见上下文能否支撑参考答案，只计算有效判分。召回命中率按至少命中一条完整证据的题目计算。无适用样本时显示 —。</p>' +
       jsonBlock(m, "完整组件指标");
@@ -291,7 +300,7 @@ function modelPage() {
        role === "judge" ? "judge" : "wand",
        22,
      )}</span><div><h2>${title}</h2><small>${
-       role === "judge" ? "评估证据覆盖和上下文充分性" : "从对话中提炼候选、原子和情节记忆"
+       role === "judge" ? "评估证据覆盖和上下文充分性" : role === "reader" ? "在 PersonaMem V1 中从四个候选回复里选择一项" : "从对话中提炼候选、原子和情节记忆"
      }</small></div>${btn(
        "probe",
        icon("pulse", 16) + "测试连接",
@@ -446,7 +455,7 @@ async function probeModel(role) {
 async function saveModels() {
   const form = $("#models");
   if (!form.reportValidity()) return;
-  const payload = { extractor: modelDraft("extractor"), judge: modelDraft("judge") };
+  const payload = Object.fromEntries(Object.keys(roleTitle).map((role) => [role, modelDraft(role)]));
   const models = await api("models", payload);
   state.models = models;
   if (route() === "models") modelPage();
@@ -504,7 +513,7 @@ const stageLabel = (j) =>
     prepare: "数据准备",
     extract: j.system === "octop" ? "记忆提炼" : "会话回放",
     recall: "上下文召回",
-    grade: j.action === "offline" ? "证据判分" : "裁判判分",
+    grade: j.action === "offline" ? "证据判分" : j.dataset === "personamem" ? "作答与判分" : "裁判判分",
     summary: "报告汇总",
   })[j.phase] || "评测";
 function progressView(j, controls = true) {

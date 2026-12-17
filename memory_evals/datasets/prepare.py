@@ -163,7 +163,11 @@ def prepared(folder, key, limit=None):
             f"{key} requires an execution environment: {PROFILES[key].note}"
         )
     path = folder / "cases.jsonl"
-    if info["dataset"] != key or info["mode"] != mode or info["sha256"] != digest(path):
+    if (
+        info["dataset"] != key
+        or not PROFILES[key].accepts_mode(info["mode"])
+        or info["sha256"] != digest(path)
+    ):
         raise ValueError("Mismatched or modified dataset preparation")
     from contextlib import nullcontext
     from itertools import islice

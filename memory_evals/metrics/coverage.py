@@ -20,6 +20,22 @@ def aggregate(records):
     decisions = Counter()
     excluded = Counter()
     last = {}
+    overall = Counter()
+    choices = {}
+
+    def add_choice(counter, choice):
+        counter["total"] += 1
+        counter["hits"] += choice["correct"]
+        counter["unparsed"] += choice["predicted_answer"] is None
+        counter["with_profile"] += bool(choice["basic_profile"])
+
+    def accuracy(counter):
+        return {
+            **fraction(counter["hits"], counter["total"]),
+            "unparsed": counter["unparsed"],
+            "with_profile": counter["with_profile"],
+        }
+
     grades = {k: [] for k in ("candidate", "atom", "recall", "context")}
     hit = {"recall": [], "context": []}
     for row in records:
@@ -38,6 +54,9 @@ def aggregate(records):
             counts["snippets"] += len(q["ranked"])
             counts["visible"] += sum(s["visible"] for s in q["ranked"])
             counts["unknown_sources"] += sum(s["sources"] is None for s in q["ranked"])
+            if "mcq" in q:
+                add_choice(overall, q["mcq"])
+                add_choice(choices.setdefault(q["kind"], Counter()), q["mcq"])
             if q["sufficiency"] is not None:
                 val = q["sufficiency"]["supported"]
                 counts["invalid_support"] += val is None
@@ -60,7 +79,7 @@ def aggregate(records):
             all_evidence=fraction(values.count(1), len(values)),
         )
 
-    return dict(
+    result = dict(
         users=len(last),
         queries=counts["queries"],
         excluded=dict(excluded),
@@ -84,3 +103,7 @@ def aggregate(records):
             snippet_retention=fraction(counts["visible"], counts["snippets"]),
         ),
     )
+    if choices:
+        result["mcq_accuracy"] = accuracy(overall)
+        result["mcq_by_kind"] = {kind: accuracy(c) for kind, c in choices.items()}
+    return result

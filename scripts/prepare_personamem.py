@@ -8,6 +8,7 @@ from urllib.request import urlopen
 
 from memory_evals.core.files import digest, dump
 from memory_evals.core.paths import ROOT
+from memory_evals.datasets.personamem import LEGACY_SHA256
 from memory_evals.datasets.prepare import prepare_one
 
 REVISION = "a8076d5608c93ba2a28983cd78aa99b01a163ae7"
@@ -16,7 +17,7 @@ FILES = {
     "questions_32k.csv": "cccd34cf53e0bc4d9536c04cff5ca045156d9a4e227e83327112482840bbc93c",
     "shared_contexts_32k.jsonl": "217247ebfec9e8442fc53570c795ab69f21aad08745f7de78d9beab51b122d4a",
 }
-CASES_SHA256 = "bdf37857567eafcc57559e36a61b7649412ffd53edad394b498ec7a3a5f1096b"
+CASES_SHA256 = "20b16721b59429044692a88fa39720483a903b56c78140f4db6b70488b45190b"
 
 
 def ensure_source(path, sha256):
@@ -42,11 +43,11 @@ def check_prepared(folder):
     info = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     if (
         info["dataset"] != "personamem"
-        or info["mode"] != "context"
+        or info["mode"] not in ("context", "mcq")
         or info["subset"] != "32k"
         or info["units"] != 589
-        or info["sha256"] != CASES_SHA256
-        or digest(folder / "cases.jsonl") != CASES_SHA256
+        or info["sha256"] not in (CASES_SHA256, LEGACY_SHA256)
+        or digest(folder / "cases.jsonl") != info["sha256"]
     ):
         raise ValueError(f"Expected the complete PersonaMem V1 32K split in {folder}")
 

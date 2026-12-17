@@ -9,11 +9,13 @@ from tempfile import NamedTemporaryFile
 from . import artifacts
 
 OUTCOMES = {
+    "mcq_accuracy": ("Correct", {"Correct", "Incorrect", "unparsed"}),
     "accuracy": ("Correct", {"Correct", "Omission", "Hallucination"}),
     "support": ("supported", {"supported", "unsupported"}),
     "hit": ("hit", {"hit", "miss"}),
 }
 LABELS = {
+    "mcq_accuracy": "四选一准确率",
     "accuracy": "回答正确率",
     "support": "上下文充分率",
     "hit": "召回命中率",
@@ -38,6 +40,9 @@ def _primary(run):
     if run["mode"] == "trace":
         ex = run.get("extraction") or {}
         return "success", ex.get("succeeded"), ex.get("attempted"), 0
+    if run.get("mcq_accuracy") or run["mode"] == "mcq":
+        metric = run.get("mcq_accuracy") or {}
+        return "mcq_accuracy", metric.get("hits"), metric.get("total"), 0
     support = run["support"]
     key = (
         "support"
@@ -159,7 +164,9 @@ def _record(root, run):
             )
         )
     )
-    group = run["dataset"] + ("/qa" if qa else "/component")
+    group = run["dataset"] + (
+        "/qa" if qa else "/mcq" if metric == "mcq_accuracy" else "/component"
+    )
     stats = summary.get("storage", {})
     ex = run.get("extraction") or {}
     usage = run.get("extractor_usage") or {}
@@ -178,6 +185,7 @@ def _record(root, run):
         atoms=stats.get("active_atoms"),
         coverage=summary.get("recall", {}).get("coverage", {}).get("rate"),
         hit=run.get("hit", {}).get("rate"),
+        mcq_accuracy=score if metric == "mcq_accuracy" else None,
         support=run.get("support", {}).get("rate"),
         invalid=invalid
         if metric == "support" and run["status"] == "complete"
@@ -246,6 +254,7 @@ def _record(root, run):
         recall_mode=system.get("recall_mode"),
         can_repeat=bool(
             not qa
+            and group != "personamem/component"
             and prefix
             and len(ids) == units
             and not derived
@@ -283,6 +292,8 @@ def _record(root, run):
             run.get("reader"),
             cfg.get("reader_provider"),
             cfg.get("model_digests"),
+            _model(summary.get("reader_spec")),
+            summary.get("protocol"),
         ),
         "裁判或评分规则": (
             run.get("judge"),
@@ -301,6 +312,9 @@ def _record(root, run):
         "提炼策略": "native" if native else cfg.get("extraction_budget"),
         "评测参数": meta.get("overrides", {}),
     }
+    if metric == "mcq_accuracy":
+        # The auxiliary judge has no role in the primary prediction or score.
+        checks.pop("裁判或评分规则")
     record["protocol"] = _fingerprint(checks)
     record["stamp"] = _fingerprint([meta, summary])
     return record, checks, native
