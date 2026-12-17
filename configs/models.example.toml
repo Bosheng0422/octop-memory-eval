@@ -61,6 +61,11 @@ temperature = 0.0
 # model = "hy4-flash"
 # api_key_env = "TOKENHUB_API_KEY"
 #
+# [reader]
+# provider = "tencent-tokenhub"
+# model = "hy4"
+# api_key_env = "TOKENHUB_API_KEY"
+#
 # [judge]
 # provider = "tencent-tokenhub"
 # model = "hy4-flash"

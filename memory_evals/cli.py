@@ -117,7 +117,6 @@ def main():
     run.add_argument("--recall-mode", choices=["recall", "search"], default="recall")
     run.add_argument("--max-context-chars", type=positive, default=None)
     _add_role_args(run, "extractor", with_extractor_opts=True)
-    _add_role_args(run, "reader")
     run.add_argument("--users", type=positive)
     run.add_argument(
         "--workers",
@@ -156,7 +155,23 @@ def main():
             help="Explicit recall limit (default: use the memory system default)",
         )
     rescore = commands.add_parser("score", help="Grade an existing replay")
+    rescore.add_argument(
+        "--source",
+        type=Path,
+        help="Copy a PersonaMem V1 replay into a new --out and reuse existing diagnostics",
+    )
     for sub in (run, rescore):
+        _add_role_args(sub, "reader")
+        sub.add_argument(
+            "--personamem-raw",
+            type=Path,
+            help="Legacy V1 replay metadata directory containing questions_32k.csv and shared_contexts_32k.jsonl",
+        )
+        sub.add_argument(
+            "--mcq-only",
+            action="store_true",
+            help="PersonaMem V1: answer the questions without an auxiliary judge",
+        )
         sub.add_argument(
             "--model-config",
             type=Path,
@@ -215,7 +230,14 @@ def main():
         overrides=_role_overrides(args, "judge"),
         file_config=file_config,
     )
+    reader_spec = resolve_model_spec(
+        "reader",
+        overrides=_role_overrides(args, "reader"),
+        file_config=file_config,
+    )
     if args.command == "run":
+        if args.mcq_only and (args.dataset != "personamem" or args.replay_only):
+            parser.error("--mcq-only requires a PersonaMem V1 scoring run")
         if (args.resume_from is None) != (args.from_session is None):
             parser.error("Use --resume-from and --from-session together")
         if args.resume_from is not None and args.system != "octop":
@@ -226,19 +248,14 @@ def main():
         if (
             args.offline_score
             and not args.replay_only
-            and profile.mode in {"fact", "context"}
+            and profile.mode in {"fact", "context", "mcq"}
         ):
             parser.error(
-                "This dataset requires semantic judging. Choose --replay-only to postpone scoring."
+                "This dataset requires a model for scoring. Choose --replay-only to postpone scoring."
             )
         extractor_spec = resolve_model_spec(
             "extractor",
             overrides=_role_overrides(args, "extractor"),
-            file_config=file_config,
-        )
-        reader_spec = resolve_model_spec(
-            "reader",
-            overrides=_role_overrides(args, "reader"),
             file_config=file_config,
         )
         factory = partial(
@@ -267,7 +284,7 @@ def main():
                 "extractor": extractor_spec if args.system == "octop" else None,
                 "reader": reader_spec,
                 "judge": None
-                if (args.replay_only or args.offline_score)
+                if (args.replay_only or args.offline_score or args.mcq_only)
                 else judge_spec,
             },
         )
@@ -281,6 +298,10 @@ def main():
                 judge_spec.provider,
                 offline=args.offline_score,
                 judge_spec=judge_spec,
+                reader_spec=reader_spec,
+                personamem_raw=args.personamem_raw,
+                mcq_only=args.mcq_only,
+                source=getattr(args, "source", None),
             ),
             ensure_ascii=False,
             indent=2,

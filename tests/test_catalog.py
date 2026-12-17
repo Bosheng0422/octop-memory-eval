@@ -39,7 +39,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(len(PROFILES), 17)
         self.assertEqual(
             Counter(p.mode for p in PROFILES.values()),
-            dict(fact=1, session=1, turn=4, context=4, trace=1, task=6),
+            dict(fact=1, session=1, turn=4, context=3, mcq=1, trace=1, task=6),
         )
         for key, profile in PROFILES.items():
             if profile.mode == "task":

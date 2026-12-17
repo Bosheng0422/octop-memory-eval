@@ -1,4 +1,4 @@
-"""User-initiated checks of model credentials and role-specific JSON responses."""
+"""User-initiated checks of model credentials and role-specific responses."""
 
 import json
 import re
@@ -13,6 +13,7 @@ from memory_evals.providers.tencent import TencentTokenHubClient
 
 TIMEOUT = 30
 PROMPTS = {
+    "reader": "For this connection test return only <final_answer> (b).",
     "extractor": 'This is a connection test with no input events. Return only this JSON object: {"candidates":[]}',
     "judge": 'This is a connection test. Return only this JSON object: {"supported":true,"quote":"amber","reason":"exact match"}',
 }
@@ -42,6 +43,10 @@ def _client(role, cfg, secret):
 
 
 def _valid(role, content):
+    if role == "reader":
+        from memory_evals.evaluators.personamem import parse_choice
+
+        return parse_choice(content) == "(b)"
     result = json.loads(content)
     if not isinstance(result, dict):
         return False
@@ -81,7 +86,7 @@ def _failure(exc, provider):
         word in message
         for word in ("empty output", "non-JSON", "response shape", "invalid completion")
     ):
-        return "接口已响应，但返回内容不符合该角色的 JSON 格式。"
+        return "接口已响应，但返回内容不符合该角色的格式要求。"
     if provider == "ollama":
         return "Ollama 未正常响应，请检查本机服务及模型是否已安装。"
     return "未收到有效响应，请检查 API 地址、网络代理和模型服务状态。"
@@ -112,15 +117,13 @@ def probe_models(role, cfg, secret):
             output = client.call_llm(
                 PROMPTS[role],
                 tier=tier,
-                response_format="json",
+                response_format="text" if role == "reader" else "json",
                 max_tokens=128,
                 temperature=0,
                 **extra,
             )
             ok = _valid(role, output)
-            message = (
-                "结构化响应正常" if ok else "已连接，但模型未按要求返回测试 JSON。"
-            )
+            message = "测试响应正常" if ok else "已连接，但模型未按要求返回测试结果。"
         except (
             LLMClientError,
             OSError,

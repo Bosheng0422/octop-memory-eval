@@ -45,6 +45,7 @@ def failure(line, code):
         ("token limit", "模型输出达到长度限制"),
         ("tokenhub requires", "未配置 TokenHub 密钥"),
         ("personal token plan", "请使用标准 TokenHub 密钥"),
+        ("personamem label", "题目标签缺失或冲突，请核对原始 questions_32k.csv"),
         ("incomplete replay", "回放不完整"),
         ("extraction failed", "记忆提炼失败"),
         ("json", "模型响应或数据的 JSON 格式无效"),
@@ -260,7 +261,14 @@ class Tracker:
                     if j.get("in_question")
                     else f"第 {j['scored'] + 1} / {n} 场证据"
                 )
-                self.record(target + " · 等待裁判模型返回")
+                self.record(
+                    target
+                    + (
+                        " · 等待回答模型返回"
+                        if j.get("reading")
+                        else " · 等待裁判模型返回"
+                    )
+                )
             else:
                 j["session_calls"] = self.session_calls.get(self.worker_unit, 0) + 1
                 self.session_calls[self.worker_unit] = j["session_calls"]
@@ -350,6 +358,8 @@ class Tracker:
         elif event == "question":
             j["in_question"] = True
             self.record(f"第 {j['evaluated'] + 1} / {q} 题 · 检查召回与上下文", "grade")
+        elif event in ("reading", "answered"):
+            j["reading"] = event == "reading"
         elif event == "evaluated":
             j["evaluated"] += 1
             j["valid"] += x["valid"]

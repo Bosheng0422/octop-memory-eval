@@ -61,6 +61,8 @@ const statusMap = {
 const status = (s) => badge(...(statusMap[s] || [s || "未知"]));
 const grades = {
   Correct: ["正确", "green", "#17b794"],
+  Incorrect: ["选错", "red", "#fb7281"],
+  unparsed: ["未解析", "orange", "#ffb449"],
   Omission: ["遗漏", "orange", "#ffb449"],
   Hallucination: ["幻觉", "red", "#fb7281"],
   supported: ["充分", "green", "#17b794"],
@@ -81,12 +83,13 @@ const nav = {
 };
 const route = () =>
   Object.hasOwn(nav, location.hash.slice(1)) ? location.hash.slice(1) : "overview";
-const roleTitle = { extractor: "提炼模型", judge: "裁判模型" };
+const roleTitle = { extractor: "提炼模型", reader: "回答模型", judge: "裁判模型" };
 const modes = {
   turn: "轮次证据",
   session: "会话证据",
   fact: "记忆事实",
   context: "上下文充分性",
+  mcq: "四选一准确率",
   trace: "仅回放",
   task: "仅任务",
 };
@@ -125,7 +128,7 @@ let visible = new Set(["raw", "atoms", "episodes"]),
   dismissed = "";
 const dataset = (key) => state.datasets.find((d) => d.key === key);
 const runName = (r) => (r.qa ? "HaluMem · Medium" : dataset(r.dataset)?.name || r.dataset);
-const runType = (r) => (r.qa ? "专项问答" : r.mode === "trace" ? "轨迹回放" : "组件诊断");
+const runType = (r) => (r.mcq_accuracy ? "四选一问答" : r.qa ? "专项问答" : r.mode === "trace" ? "轨迹回放" : "组件诊断");
 const date = (r) =>
   new Date(r.timestamp || r.mtime * 1000).toLocaleString("sv-SE", {
     year: "numeric",

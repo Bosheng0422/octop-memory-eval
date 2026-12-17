@@ -54,10 +54,20 @@ function qaDetail(q, score) {
   const key = current.questions.find((x) => x.n === n && x.j === j)?.status || "unrated";
   const g = q.grade || score?.sufficiency;
   const ev = score?.evidence || [];
+  const choice = score?.mcq;
+  const evidenceGrade = choice && g
+    ? (g.supported == null ? "invalid" : g.supported ? "supported" : "unsupported")
+    : key;
   return `<div class="prompt"><span>评测问题</span><h3>${esc(q.question)}</h3></div>
  ${q.prediction != null ? `<h4>模型回答</h4><p>${esc(q.prediction)}</p>` : ""}
  <h4>参考答案</h4><p>${esc(q.answer ?? "无参考答案")}</p>
- <div class="decision">${grade(key)}<b>${esc(
+ ${choice ? `<h4>四选一作答 · 主指标</h4><div class="decision">${grade(key)}<b>${esc(current.run.reader)}</b>
+ <p>模型选择 ${esc(choice.predicted_answer || "未解析，计错")}　标准选项 ${esc(choice.correct_answer)}</p>
+ ${choice.error ? `<p>${esc(choice.error)}</p>` : ""}
+ <details><summary>查看模型原始回复</summary><p>${esc(choice.model_response)}</p></details></div>
+ ${jsonBlock(choice.basic_profile || {}, "回答模型可见的基础资料")}` : ""}
+ ${choice && g ? "<h4>上下文充分性 · 辅助指标</h4>" : ""}
+ ${choice && !g ? "" : `<div class="decision">${grade(evidenceGrade)}<b>${esc(
    g?.model || current.run.judge || (ev.length ? "来源匹配" : ""),
  )}</b>
  <p>${esc(
@@ -68,7 +78,7 @@ function qaDetail(q, score) {
        ? `已召回 ${ev.filter((e) => e.recall?.score === 2).length} / ${ev.length} 条完整标注证据。`
        : "这道题尚无有效裁判记录。"),
  )}</p>
- ${g?.quote ? `<blockquote>${esc(g.quote)}</blockquote>` : ""}</div>
+ ${g?.quote ? `<blockquote>${esc(g.quote)}</blockquote>` : ""}</div>`}
  ${q.options ? jsonBlock(q.options, "全部候选答案") : ""}${
    q.evidence?.length ? jsonBlock(q.evidence, "参考证据") : ""
  }
@@ -150,7 +160,7 @@ function showTrace() {
    .map(([id, label]) =>
      btn(
        "stage",
-       label + ` <small>${id === "grade" ? qs.length : records[id]?.length || 0}</small>`,
+       (id === "grade" && current.run.mcq_accuracy ? "作答与判分" : label) + ` <small>${id === "grade" ? qs.length : records[id]?.length || 0}</small>`,
        stage === id ? "on" : "",
        `data-key="${id}"`,
      ),
@@ -274,7 +284,9 @@ function updateNew(change) {
     $("#phase").innerHTML = opts(
       [
         ["replay", "仅回放与召回"],
-        ...(d.mode !== "trace" ? [["run", "回放并判分"]] : []),
+        ...(d.key === "personamem"
+          ? [["run", "四选一作答 + 充分性诊断"], ["mcq", "仅四选一作答"]]
+          : d.mode !== "trace" ? [["run", "回放并判分"]] : []),
         ...(["turn", "session"].includes(d.mode) ? [["offline", "离线证据判分"]] : []),
       ],
       "replay",
@@ -301,6 +313,8 @@ function updateNew(change) {
   previewScope(d);
   const parts = [
     ...(octop ? ["提炼 · " + state.models.extractor.model] : []),
+    ...(d.key === "personamem" && ["run", "mcq"].includes($("#phase").value)
+      ? ["回答 · " + state.models.reader.model + "（主指标为四选一准确率）"] : []),
     ...($("#phase").value === "run" ? ["裁判 · " + state.models.judge.model] : []),
   ];
   $("#budget").textContent =
@@ -484,19 +498,24 @@ document.addEventListener("click", async (e) => {
       case "startResume":
         await start({ action: "resume", source: id, from_session: Number(n) + 1 });
         break;
-      case "score":
+      case "score": {
+        const mcq = current.run.dataset === "personamem";
+        const upgrade = mcq && current.run.status === "complete";
+        const models = upgrade
+          ? `回答模型 ${state.models.reader.model}，复用已有充分性判分，另存一份运行记录`
+          : mcq ? `回答模型 ${state.models.reader.model} 和辅助裁判 ${state.models.judge.model}` : state.models.judge.model;
         show(
-          "追加语义判分",
-          `<div class="modal-in"><p>使用 ${esc(state.models.judge.model)} 对 ${esc(
-            current.run.name,
-          )} 已保存的召回结果判分。不会重新提炼，可能产生模型费用。</p></div><div class="modal-foot">${btn(
+          upgrade ? "补算四选一准确率" : mcq ? "追加四选一作答与诊断" : "追加语义判分",
+          `<div class="modal-in"><p>复用 ${esc(current.run.name)} 的召回结果。使用${esc(models)}。不会重新提炼，可能产生模型费用。</p>
+          ${mcq && !upgrade ? '<label class="check"><input id="mcqOnly" type="checkbox">仅四选一作答，跳过辅助裁判</label>' : ""}</div><div class="modal-foot">${btn(
             "close",
             "取消",
           )}${btn("startScore", "确认判分", "primary")}</div>`,
         );
         break;
+      }
       case "startScore":
-        await start({ action: "score", source: current.run.id });
+        await start({ action: "score", source: current.run.id, mcq_only: !!$("#mcqOnly")?.checked });
         break;
       case "dataset":
         showDataset(dataset(key));
@@ -613,6 +632,7 @@ document.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (e.target.id === "start-form") {
     const data = Object.fromEntries(new FormData(e.target));
+    if (data.action === "mcq") Object.assign(data, { action: "run", mcq_only: true });
     try {
       await start(data);
     } catch (err) {

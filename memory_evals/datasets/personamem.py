@@ -1,6 +1,7 @@
 """PersonaMem shared prefixes and v2 per-question chat files."""
 
 import ast
+import re
 from itertools import islice
 
 from .common import (
@@ -11,6 +12,34 @@ from .common import (
     question,
     read,
 )
+
+# The V1 system messages are free-form biographies, including preferences and
+# spoilers. Only pass explicitly stated demographics to the reader (§4.1).
+# Never send a biography or an answer choice to the memory backend.
+LEGACY_SHA256 = "bdf37857567eafcc57559e36a61b7649412ffd53edad394b498ec7a3a5f1096b"
+
+
+def basic_profile(history):
+    text = next((t["content"] for t in history if t["role"] == "system"), "")
+    text = text.removeprefix("Current user persona: ").strip()
+    fields = {}
+    patterns = {
+        "name": r"^(?:Name: |Meet |Her name is )([\w.'\" -]{1,60}?)(?=\s*(?:,|\n|$))",
+        "age": r"\b(\d{1,3})-year-old\b",
+        "birth_year": r"\bborn in (\d{4})\b",
+        "gender": r"\b(transgender (?:male|female)|non-binary|female|male|woman|man)\b",
+        "racial_identity": r"\b(Pacific Islander|mixed race|South Asian|Indigenous|African American|Hispanic|Asian|White)\b",
+        "occupation": (
+            r"\b(software engineer|industry professional|entrepreneur|evolutionary biologist|"
+            r"graphic design student|college athlete|sustainability consultant|"
+            r"university history professor|financial advisor|pharmaceutical chemist|"
+            r"insurance executive|Muay Thai fighter|rapper|science journalist|editor)\b"
+        ),
+    }
+    for key, pattern in patterns.items():
+        if match := re.search(pattern, text, re.IGNORECASE):
+            fields[key] = match[1].strip()
+    return fields
 
 
 def personamem(root, limit):
@@ -31,6 +60,8 @@ def personamem(root, limit):
             answer.removeprefix(row["correct_answer"]).strip(),
             kind=row["question_type"],
             options=options,
+            correct_answer=row["correct_answer"],
+            basic_profile=basic_profile(full[:end]),
         )
         yield case(
             q["id"],

@@ -15,7 +15,7 @@ const bench = {
   request: 0,
 };
 const benchName = (g) => dataset(g.split("/")[0])?.name || g;
-const benchType = (g) => (g.endsWith("/qa") ? "专项问答" : modes[dataset(g.split("/")[0])?.mode]);
+const benchType = (g) => (g === "personamem/component" ? "旧版充分性诊断" : g.endsWith("/qa") ? "专项问答" : modes[dataset(g.split("/")[0])?.mode]);
 const benchVersion = (r) => (r.version ? "v" + r.version : "版本未知");
 const benchRows = () => bench.rows.filter((r) => r.group === bench.group);
 const benchPick = (id) => bench.rows.find((r) => r.id === id);
@@ -88,6 +88,7 @@ function showCoverage(r) {
   </div>`);
 }
 const benchMetrics = [
+  ["mcq_accuracy", "四选一准确率", "%", 1],
   ["accuracy", "回答正确率", "%", 1],
   ["support", "上下文充分率", "%", 1],
   ["hit", "召回命中率", "%", 1],
@@ -130,14 +131,16 @@ async function benchmarkPage(seq) {
     if (seq !== loading || route() !== "benchmarks") return;
     bench.rows = data.records;
     bench.stale = data.stale;
-    const groups = state.datasets.filter((d) => d.mode !== "task").map((d) => d.key + "/component");
+    const groups = state.datasets.filter((d) => d.mode !== "task").map((d) => d.key + (d.key === "personamem" ? "/mcq" : "/component"));
     groups.push("halumem/qa");
     bench.groups = [...new Set([...bench.rows.map((r) => r.group), ...groups])];
     const initial =
+      bench.rows.find((r) => r.pinned && r.group !== "personamem/component") ||
+      bench.rows.find((r) => r.eligible && r.group === "personamem/mcq") ||
       bench.rows.find((r) => r.pinned) ||
       bench.rows.filter((r) => r.eligible).sort((a, b) => b.total - a.total)[0] ||
       bench.rows[0];
-    if (!bench.groups.includes(bench.group)) bench.group = initial?.group || "personamem/component";
+    if (!bench.groups.includes(bench.group)) bench.group = initial?.group || "personamem/mcq";
     if (!bench.rows.length) bench.all = true;
     selectBenchmark(bench.group, bench.target, true);
   } catch (e) {
@@ -235,7 +238,7 @@ function matrixHTML() {
        ["primary", "主指标"],
        ...benchMetrics
          .filter((m) =>
-           ["success", "truncated", "conflict", "promotion", "hit", "coverage", "tokens", "reasoning_tokens", "reasoning_exhausted", "request_ms", "p95"].includes(
+           ["mcq_accuracy", "support", "success", "truncated", "conflict", "promotion", "hit", "coverage", "tokens", "reasoning_tokens", "reasoning_exhausted", "request_ms", "p95"].includes(
              m[0],
            ),
          )
@@ -380,7 +383,7 @@ function historyTable() {
       r.queries,
     )} 题 ${r.k ? " · K " + num(r.k) : ""}</small></td>
     <td>${scopeLink(r)}<small>${r.workers ? "回放并发 " + num(r.workers) : "并发未记录"}</small></td>
-    <td>${esc(r.extractor || "—")}<small>${esc(r.judge || "—")}</small>${extractionStatus(r)}</td><td>${status(r.status)}${
+    <td>${esc(r.extractor || "—")}<small>${esc([r.reader, r.judge].filter(Boolean).join(" / ") || "—")}</small>${extractionStatus(r)}</td><td>${status(r.status)}${
       r.derived ? `<small>${esc(r.derived)}</small>` : ""
     }</td>
     <td><b>${benchScore(r)}</b><small>${esc(r.label)}</small></td><td>${benchLink(
@@ -397,7 +400,7 @@ function historyTable() {
     }</small></h2><select id="benchVersion" aria-label="筛选历史版本">${opts(
       [["*", "全部版本"], ...options.map((v) => [v, v === "?" ? "版本未知" : "v" + v])],
       bench.version,
-    )}</select></div>` + table(["版本 / 时间", "运行 / 规模", "评测单元", "提炼 / 裁判", "状态", "主指标", "操作"], body);
+    )}</select></div>` + table(["版本 / 时间", "运行 / 规模", "评测单元", "提炼 / 回答 / 裁判", "状态", "主指标", "操作"], body);
 }
 
 function unitDifference(base, target) {
@@ -573,13 +576,13 @@ function repeatBenchmark(r) {
   openNew(r.dataset, mode);
   $("#limit").value = r.units;
   $("#start-form [name=k]").value = r.k_source === "explicit" ? r.k : "";
-  $("#phase").value = r.mode === "trace" || r.status === "replayed" ? "replay" : r.judge ? "run" : "offline";
+  $("#phase").value = r.mode === "trace" || r.status === "replayed" ? "replay" : r.metric === "mcq_accuracy" && !r.judge ? "mcq" : r.judge ? "run" : "offline";
   updateNew(false);
   $("#workers").value = String(Math.min(r.workers || 1, state.max_workers || 1, r.units));
   updateWorkerHelp();
   $("#scope").insertAdjacentHTML(
     "beforebegin",
-    `<div class="note">基准使用 v${esc(r.version)}，可切换被测版本。已沿用基准的范围、运行方式和 Top K 策略。${r.reasoning ? `已预填推理模式「${esc(reasoningLabel(mode, installedEngine().reasoning_modes))}」。` : ""}基准提炼模型为 ${esc(r.extractor)}${
+    `<div class="note">基准使用 v${esc(r.version)}，可切换被测版本。已沿用基准的范围、运行方式和 Top K 策略。${r.reasoning ? `已预填推理模式「${esc(reasoningLabel(mode, installedEngine().reasoning_modes))}」。` : ""}基准提炼模型为 ${esc(r.extractor)}${r.reader ? "，回答模型为 " + esc(r.reader) : ""}${
       r.judge ? "，裁判为 " + esc(r.judge) : ""
     }。本次使用当前模型配置，请在启动前核对。</div>`,
   );
@@ -588,7 +591,7 @@ function repeatBenchmark(r) {
 async function onBenchmarkClick(action, { id, key, n, j }) {
   const r = benchPick(id);
   if (action === "watchRun") {
-    bench.group = current.run.dataset + (current.run.qa ? "/qa" : "/component");
+    bench.group = current.run.dataset + (current.run.qa ? "/qa" : current.run.mode === "mcq" ? "/mcq" : "/component");
     bench.target = id;
     bench.base = "";
     location.hash = "benchmarks";

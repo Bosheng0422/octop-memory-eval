@@ -1,10 +1,10 @@
 const sid = (n) => "S" + String(n + 1).padStart(2, "0");
 const dot = (color) => `<i class="dot" style="background:${color}"></i>`;
 const canScore = (r) =>
-  r.status === "replayed" &&
+  (r.status === "replayed" || (r.dataset === "personamem" && r.status === "complete" && !r.mcq_accuracy)) &&
   !r.qa &&
   r.mode !== "trace" &&
-  !(state.job?.run === r.id && ["running", "stopping"].includes(state.job.status));
+  !((state.job?.score_source || state.job?.run) === r.id && ["running", "stopping"].includes(state.job.status));
 function resumeButton(n, style = "light small") {
   if (!current.run.can_resume || (state.job && activeJob(state.job))) return "";
   return btn("resume", `从 ${sid(n)} 续跑`, style, `data-n="${n}"`);
@@ -50,13 +50,13 @@ function overview() {
   <div class="tags">${status(r.status)}<span class="type">${runType(r)}</span>${
     r.system === "octop" ? btn("watchRun", r.version ? "v" + esc(r.version) : "版本观测", "link", `data-id="${esc(r.id)}"`) : ""
   }</div>
-  <div class="meta">${meta("chip", "提炼", r.extractor)}${meta("judge", "裁判", r.judge)}${meta(
+  <div class="meta">${meta("chip", "提炼", r.extractor)}${r.reader ? meta("wand", "回答", r.reader) : ""}${meta("judge", "裁判", r.judge)}${meta(
     "calendar",
     "",
     date(r),
   )}</div>
   ${r.has_log ? btn("logs", icon("code", 15) + "运行日志", "small", `data-id="${esc(r.id)}"`) : ""}
-  ${canScore(r) ? btn("score", "追加判分", "light") : ""}
+  ${canScore(r) ? btn("score", r.status === "complete" ? "补算四选一" : "追加判分", "light") : ""}
  </section>
  ${resumeNotice(r)}
  <div class="charts"><section class="panel chart" id="chart"></section><section class="panel outcome" id="outcome"></section></div>
@@ -207,6 +207,10 @@ function distribution(r) {
       "回答正确率",
       ["Correct", "Omission", "Hallucination"].map((k) => [k, r.grades[k] || 0]),
     ];
+  if (r.mcq_accuracy) {
+    const { hits, total, unparsed = 0 } = r.mcq_accuracy;
+    return ["四选一准确率", [["Correct", hits], ["Incorrect", total - hits - unparsed], ["unparsed", unparsed]]];
+  }
   const s = r.support,
     h = r.hit;
   if (s?.total || s?.invalid)
@@ -247,7 +251,7 @@ function outcome() {
     })
     .join("");
   $("#outcome").innerHTML = `<div class="panel-head"><h2>${
-    r.qa
+    r.mcq_accuracy ? "选择题结果" : r.qa
       ? "裁判结果"
       : r.hit?.total && !r.support?.total && !r.support?.invalid
       ? "召回结果"

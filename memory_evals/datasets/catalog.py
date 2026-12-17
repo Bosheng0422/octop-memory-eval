@@ -26,6 +26,10 @@ class Profile:
     note: str
     raw_load: Callable | None = None
 
+    def accepts_mode(self, mode):
+        # V1 replays prepared before MCQ scoring used the context-only schema.
+        return mode == self.mode or (self.mode == "mcq" and mode == "context")
+
 
 PROFILES = {
     "halumem": Profile(
@@ -57,10 +61,10 @@ PROFILES = {
     "personamem": Profile(
         "PersonaMem",
         "32k",
-        "context",
+        "mcq",
         personamem.personamem,
         "每题独立前缀",
-        "按 end_index 独占截断，去掉 system 画像，参考选项只供离线判分",
+        "按 end_index 截断。主指标为四选一准确率，基础资料只给回答模型，上下文充分率用于诊断",
     ),
     "personamem-v2": Profile(
         "PersonaMem-v2",

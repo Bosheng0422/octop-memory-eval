@@ -68,7 +68,7 @@ def datasets(root):
             name = "tasks.jsonl" if profile.mode == "task" else "cases.jsonl"
             if (
                 info["dataset"] == key
-                and info["mode"] == profile.mode
+                and profile.accepts_mode(info["mode"])
                 and info["file"] == name
                 and (folder / name).is_file()
                 and (key != "longmemeval-v2" or (folder / "history.jsonl").is_file())
@@ -161,7 +161,9 @@ def describe(root, run_id):
         name=path.name,
         qa=False,
         dataset=key,
-        mode=PROFILES[key].mode,
+        mode="context"
+        if key == "personamem" and summary and not summary.get("mcq_accuracy")
+        else PROFILES[key].mode,
         k=meta.get("k"),
         k_source=meta.get("k_source"),
         native_defaults=system.get("native_defaults"),
@@ -179,6 +181,9 @@ def describe(root, run_id):
         environment=meta.get("environment"),
         extractor=meta.get("extractor"),
         judge=summary.get("judge"),
+        reader=summary.get("reader"),
+        mcq_accuracy=summary.get("mcq_accuracy"),
+        rescored_from=meta.get("rescored_from"),
         queries=summary.get("queries", meta.get("workload", {}).get("queries")),
         has_log=(path / "progress.log").is_file(),
         support=support,
@@ -259,6 +264,7 @@ def snapshot(root, job):
         system=job["system"],
         extractor=job["models"].get("extractor"),
         judge=job["models"].get("judge"),
+        reader=job["models"].get("reader"),
         support={},
         hit={},
         partial=True,
@@ -273,7 +279,11 @@ def _with_progress(item, job):
         and job["status"] in ("running", "stopping")
         and item["status"] == "replayed"
     ):
-        item.update(status=job["status"], judge=job["models"].get("judge"))
+        item.update(
+            status=job["status"],
+            judge=job["models"].get("judge"),
+            reader=job["models"].get("reader"),
+        )
     return item
 
 
@@ -371,6 +381,11 @@ def verdict(q, score):
     grade = q.get("grade") or {}
     if grade.get("label"):
         return grade["label"]
+    if "mcq" in score:
+        choice = score["mcq"]
+        if choice["predicted_answer"] is None:
+            return "unparsed"
+        return "Correct" if choice["correct"] else "Incorrect"
     support = score.get("sufficiency")
     if support is not None:
         return {True: "supported", False: "unsupported", None: "invalid"}[
@@ -430,6 +445,9 @@ def _index(folder, qa, scored, signature, limit):
                                 q.get("question"),
                                 q.get("answer"),
                                 q.get("evidence"),
+                                q.get("options"),
+                                grade.get("mcq", {}).get("correct_answer"),
+                                grade.get("mcq", {}).get("basic_profile"),
                             ],
                             ensure_ascii=False,
                             sort_keys=True,
@@ -479,6 +497,11 @@ def inspect_run(root, run_id, session=None, job=None):
                     "context",
                     "excluded",
                     "judge_usage",
+                    "reader_usage",
+                    "mcq_accuracy",
+                    "mcq_by_kind",
+                    "protocol",
+                    "reused_sufficiency",
                     "unit",
                 )
             }

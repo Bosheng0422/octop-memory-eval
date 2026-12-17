@@ -1,6 +1,6 @@
 # Octop Memory 组件评测
 
-在评测仓库根目录执行。`python -m pure_memory` 和 `python -m memory_evals` 共用 [CLI 实现](../memory_evals/cli.py)。准备、回放、判分和报告彼此独立。数据目录不入 Git。模型只参与提炼或语义裁判，没有生成用户答案，也没有执行外部任务。结果用于 Octop 组件诊断，不等同于上游榜单分数。
+在评测仓库根目录执行。`python -m pure_memory` 和 `python -m memory_evals` 共用 [CLI 实现](../memory_evals/cli.py)。准备、回放、判分和报告彼此独立。数据目录不入 Git。[PersonaMem V1](../README.md#personamem-v1-四选一) 由回答模型作答，程序比对选项，裁判只负责辅助诊断。其余集合用于组件诊断。所有流程均未执行外部任务。
 
 ## 使用已准备的数据
 
@@ -36,7 +36,7 @@ check 扫描所选子集的全部结构和引用。prepare 默认每个来源或
 | halumem | Medium | 逐场查询。非干扰记忆点对比当场候选和当时有效 Atom，问题证据另评。 |
 | locomo | locomo10 | 每组历史末尾按 dia_id 评分。两人都以姓名前缀写入，可能混淆角色。第 5 类、错误引用及超出前缀的题另计。 |
 | longmemeval-s | S cleaned | 每题独立构造历史。会话按出现位置编号，避免暴露 answer_ 前缀。按目标会话判分，拒答题另计。 |
-| personamem | 32k | 每题只取 shared context 的指定前缀，排除 system 画像，正确选项只用于判分。 |
+| personamem | 32k | 只回放指定前缀内的用户与助手消息。回答模型可见提取的基础资料、记忆、题目和四个选项。主指标为四选一准确率，充分率仅供诊断。 |
 | personamem-v2 | text 32k | 使用指定聊天文件，按参考答案检查上下文，不导入画像。 |
 | beam | 100K | 会话末按 source_chat_ids 评分，剔除文本末尾的索引标记。 |
 | timlmembench | 中文 canonical | 只使用起止窗口内的轮次，时间范围取起点。超出边界的证据标记 outside_window，不扩大输入。 |
@@ -75,7 +75,7 @@ check 扫描所选子集的全部结构和引用。prepare 默认每个来源或
 .venv/bin/python -m pure_memory run locomo --data datasets/prepared/locomo --users 1 --model-config configs/models.example.toml --extractor-provider openai-compat --extractor gpt-4o-mini --judge-provider tencent-tokenhub --judge hy4-flash --out runs/locomo-custom
 ```
 
-[Ollama 客户端](../memory_evals/providers/ollama.py) 默认关闭 `--constrain-ids`。启用后，`ConstrainedOllama` 在生成候选记忆时约束 JSON 结构，并把引用 ID 限制在本批对话中。它不读取答案，也不保证引用语义正确。比较两轮结果前，请核对 `manifest.json` 中的 `decoder` 和提炼模型配置。通用流程只登记 Reader 配置，真正生成答案的流程见 [HaluMem 专项指南](../docs/halumem.md)。
+[Ollama 客户端](../memory_evals/providers/ollama.py) 默认关闭 `--constrain-ids`。启用后，`ConstrainedOllama` 在生成候选记忆时约束 JSON 结构，并把引用 ID 限制在本批对话中。它不读取答案，也不保证引用语义正确。比较两轮结果前，请核对 `manifest.json` 中的 `decoder` 和提炼模型配置。PersonaMem V1 在判分阶段使用 Reader，HaluMem 问答流程见 [HaluMem 专项指南](../docs/halumem.md)。
 
 原始文件的 HaluMem 和 LoCoMo 入口保留，默认首个用户首场。--sessions 仅用于这两种原始文件。准备后的数据使用各自的评测边界。
 
