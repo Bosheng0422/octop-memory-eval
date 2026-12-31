@@ -198,6 +198,25 @@ make setup-personamem
 
 真正评测 Octop 时，用 `--system octop` 并配置[提炼模型](configs/models.example.toml)。`--offline-score` 只跳过语义判分，Octop 写入仍会调用提炼模型。加上 `--checkpoints` 可保存会话恢复点和提问前的 SQLite 备份，随后用 `recall` 比较不同的 K 值。
 
+### 同口径排序证据对照
+
+对 `turn` / `session` 数据集，可用同一准备集指纹、历史截止点和 Top-K 比较本地系统与外部系统的排序证据。TencentDB、MemOS 等尚未提供 live adapter 时，导入它们在相同截止点返回的轮次或会话 ID。导入文件需包含 `system`、`spec`（`dataset`、准备集 `sha256`、`k`、`mode`）和逐题 `rows`。程序会拒绝不匹配摘要、缺题、重复题目、重复轮次、未来轮次和超预算返回。报告不含对话原文。
+
+```sh
+.venv/bin/python -m memory_evals evidence locomo --data runs/sample/locomo \
+  --system full-context --k 5 --out runs/locomo-full-evidence
+.venv/bin/python -m memory_evals evidence locomo --data runs/sample/locomo \
+  --from-run runs/full --k 5 --out runs/locomo-full-from-run
+.venv/bin/python -m memory_evals evidence locomo --data runs/sample/locomo \
+  --predictions runs/tencentdb-locomo.json --k 5 --out runs/locomo-tencentdb
+.venv/bin/python -m memory_evals evidence locomo --data runs/sample/locomo \
+  --predictions runs/memos-locomo.json --k 5 --baseline runs/locomo-full-evidence \
+  --out runs/locomo-memos
+.venv/bin/python -m memory_evals compare-evidence \
+  runs/locomo-full-evidence runs/locomo-tencentdb runs/locomo-memos \
+  --out reports/locomo-ranked
+```
+
 ## 沿着一道题读代码
 
 ```text
@@ -222,7 +241,8 @@ datasets/raw/ → memory_evals/datasets/ → datasets/prepared/<dataset>/cases.j
 | 用户隔离和逐场回放 | [runner/replay.py](memory_evals/runner/replay.py) 只使用 [MemorySystem 接口](memory_evals/core/system.py)。[core/dialogue.py](memory_evals/core/dialogue.py) 负责消息校验和时间标准化。 |
 | Octop 记忆如何写入 | [adapter.py](memory_evals/systems/octop/adapter.py) → [trace.py](memory_evals/systems/octop/trace.py) → [ingest.py](memory_evals/systems/octop/ingest.py)。实际提炼和晋升由外部依赖 `octop-memory` 执行。 |
 | 如何重查已有快照 | [runner/recall.py](memory_evals/runner/recall.py) 校验哈希，[snapshot.py](memory_evals/systems/octop/snapshot.py) 在临时副本上查询。 |
-| 如何接入其他系统 | 实现 `MemorySystem`，在 [systems/registry.py](memory_evals/systems/registry.py) 注册。已有 [no-memory 和 full-context](memory_evals/systems/baselines.py) 两组对照。 |
+| 如何接入其他系统 | 实现 `MemorySystem`，在 [systems/registry.py](memory_evals/systems/registry.py) 注册。已有 [no-memory 和 full-context](memory_evals/systems/baselines.py) 两组对照。TencentDB、MemOS 等外部系统目前通过排序证据导入做同口径对照。 |
+| 如何对照排序证据 | [evaluators/ranked.py](memory_evals/evaluators/ranked.py) 按同一数据指纹、历史截止点和 Top-K 给排序 ID 打分。[runner/evidence.py](memory_evals/runner/evidence.py) 导入外部预测或重评本地运行。 |
 | 提炼模型为何限制证据 ID | [providers/factory.py](memory_evals/providers/factory.py) 根据配置选择 [ollama.py](memory_evals/providers/ollama.py) 里的客户端。`--constrain-ids` 默认关闭。 |
 | 如何计算分数 | [evaluators/scoring.py](memory_evals/evaluators/scoring.py) 恢复当时有效的 Atom 并追溯来源。[metrics/coverage.py](memory_evals/metrics/coverage.py) 汇总指标，[reporting/html.py](memory_evals/reporting/html.py) 生成对比页。 |
 

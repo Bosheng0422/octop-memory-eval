@@ -34,7 +34,8 @@ def create_system(name: str, *, extractor: Any = None, **kwargs: Any) -> MemoryS
         return FullContextSystem(max_chars=kwargs.get("max_chars"))
     if key in _PLANNED_COMPETITORS:
         raise ValueError(
-            f"System {key!r} is scheduled for PR 3; available now: {', '.join(list_systems())}"
+            f"System {key!r} has no live adapter; import ranked evidence with "
+            f"memory-evals evidence --predictions, or choose from {', '.join(list_systems())}"
         )
     raise ValueError(
         f"Unknown memory system {name!r}; choose from {', '.join(list_systems())}"

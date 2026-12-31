@@ -5,7 +5,7 @@ from html import escape
 from pathlib import Path
 
 
-def page(title, headers, rows, path):
+def page(title, headers, rows, path, *, note=""):
     def cells(row, tag):
         return (
             "<tr>" + "".join(f"<{tag}>{escape(str(v))}</{tag}>" for v in row) + "</tr>"
@@ -13,9 +13,10 @@ def page(title, headers, rows, path):
 
     html = """<!doctype html><html lang=zh><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <style>body{font:15px/1.6 system-ui;color:#192f40;margin:4vw}h1{font-size:25px}td,th{padding:.7em;text-align:left;border-bottom:1px solid #d0dada}th{background:#edf5f4}td:first-child{white-space:nowrap;font-weight:600;color:#046158}table{border-collapse:collapse;width:100%}tr:hover{background:#f4f8f8}</style>"""
-    html += f"<title>{escape(title)}</title><h1>{escape(title)}</h1><table>" + cells(
-        headers, "th"
-    )
+    html += f"<title>{escape(title)}</title><h1>{escape(title)}</h1>"
+    if note:
+        html += f"<p>{escape(note)}</p>"
+    html += "<table>" + cells(headers, "th")
     html += "".join(cells(row, "td") for row in rows) + "</table></html>"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as target:

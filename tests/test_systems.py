@@ -21,9 +21,9 @@ from tests.fixtures import scripted_extraction, session
 class SystemAdapterTests(unittest.TestCase):
     def test_registry_and_planned_competitors(self) -> None:
         self.assertEqual(list_systems(), ("octop", "no-memory", "full-context"))
-        with self.assertRaisesRegex(ValueError, "PR 3"):
+        with self.assertRaisesRegex(ValueError, "no live adapter"):
             create_system("memos")
-        with self.assertRaisesRegex(ValueError, "PR 3"):
+        with self.assertRaisesRegex(ValueError, "no live adapter"):
             create_system("tencentdb")
         with self.assertRaises(ValueError):
             create_system("octop")

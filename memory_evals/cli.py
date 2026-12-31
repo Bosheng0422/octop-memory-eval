@@ -10,6 +10,7 @@ from memory_evals.core.progress import MAX_WORKERS
 from memory_evals.datasets.catalog import PROFILES
 from memory_evals.datasets.check import check
 from memory_evals.datasets.prepare import prepare
+from memory_evals.evaluators.ranked import evidence_datasets
 from memory_evals.evaluators.scoring import score
 from memory_evals.providers.config import (
     PROVIDERS,
@@ -186,7 +187,66 @@ def main():
         )
     report = commands.add_parser("report")
     report.add_argument("runs", type=Path, nargs="+")
-    for sub in (check_cmd, prep, run, again, rescore, report):
+    evidence = commands.add_parser(
+        "evidence",
+        help="Score ranked evidence under shared dataset cutoffs",
+    )
+    evidence.add_argument("dataset", choices=list(evidence_datasets()))
+    evidence.add_argument(
+        "--data",
+        type=Path,
+        required=True,
+        help="Prepared dataset directory with cases.jsonl and manifest.json",
+    )
+    evidence.add_argument("--k", type=positive, default=5)
+    source = evidence.add_mutually_exclusive_group(required=True)
+    source.add_argument("--system", choices=list(list_systems()))
+    source.add_argument(
+        "--predictions",
+        type=Path,
+        help="JSON file of ranked turn or session IDs from another system",
+    )
+    source.add_argument(
+        "--from-run",
+        type=Path,
+        help="Existing memory_evals run whose replay or scores will be rescored",
+    )
+    evidence.add_argument(
+        "--baseline",
+        type=Path,
+        help="Earlier evidence output directory containing report.json",
+    )
+    evidence.add_argument(
+        "--require-identical",
+        action="store_true",
+        help="Fail if any ordered ranked response differs from --baseline",
+    )
+    evidence.add_argument(
+        "--recall-mode", choices=["recall", "search"], default="recall"
+    )
+    evidence.add_argument("--max-context-chars", type=positive, default=None)
+    evidence.add_argument(
+        "--model-config",
+        type=Path,
+        default=None,
+        help="TOML or JSON file defining [extractor] for --system octop",
+    )
+    _add_role_args(evidence, "extractor", with_extractor_opts=True)
+    compare_evidence = commands.add_parser(
+        "compare-evidence",
+        help="Compare ranked evidence reports across systems",
+    )
+    compare_evidence.add_argument("runs", type=Path, nargs="+")
+    for sub in (
+        check_cmd,
+        prep,
+        run,
+        again,
+        rescore,
+        report,
+        evidence,
+        compare_evidence,
+    ):
         sub.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "dashboard":
@@ -223,6 +283,53 @@ def main():
         from memory_evals.systems.octop.snapshot import query_checkpoint
 
         return recall_again(args.source, args.out, args.k, query_checkpoint)
+    if args.command == "compare-evidence":
+        from memory_evals.runner.evidence import compare_reports
+
+        return compare_reports(args.runs, args.out)
+    if args.command == "evidence":
+        from memory_evals.runner.evidence import evaluate
+
+        if args.require_identical and not args.baseline:
+            parser.error("--require-identical needs --baseline")
+        system = None
+        models = None
+        if args.system:
+            extractor_spec = None
+            if args.system == "octop":
+                file_config = (
+                    load_model_config(args.model_config) if args.model_config else None
+                )
+                extractor_spec = resolve_model_spec(
+                    "extractor",
+                    overrides=_role_overrides(args, "extractor"),
+                    file_config=file_config,
+                )
+                models = {"extractor": extractor_spec}
+            system = _make_system(
+                args.system,
+                extractor_spec,
+                args.recall_mode,
+                args.max_context_chars,
+            )
+        report = evaluate(
+            args.dataset,
+            args.data,
+            args.out,
+            k=args.k,
+            predictions=args.predictions,
+            from_run=args.from_run,
+            system=system,
+            baseline=args.baseline,
+            strict=args.require_identical,
+            models=models,
+        )
+        print(json.dumps(report["summary"], ensure_ascii=False, indent=2))
+        if report.get("changed_responses"):
+            raise SystemExit(
+                f"{len(report['changed_responses'])} search responses changed, see {args.out}"
+            )
+        return
 
     file_config = load_model_config(args.model_config) if args.model_config else None
     judge_spec = resolve_model_spec(

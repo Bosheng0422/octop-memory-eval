@@ -68,10 +68,11 @@ check 扫描所选子集的全部结构和引用。prepare 默认每个来源或
 
 支持四类 provider：`ollama`、`openai-compat`、`tencent-tokenhub`、`noop`。常用环境变量：`EVAL_<ROLE>_PROVIDER`、`EVAL_<ROLE>_MODEL`、`EVAL_<ROLE>_MODEL_HEAVY`、`EVAL_<ROLE>_BASE_URL`、`EVAL_<ROLE>_API_KEY`（或自定义 `EVAL_<ROLE>_API_KEY_ENV`、`EVAL_<ROLE>_CREDENTIAL_FILE`）、`EVAL_<ROLE>_INPUT_PRICE_PER_1M` / `OUTPUT_PRICE_PER_1M`。`--constrain-ids` 仅适用本机 Ollama。`BASE_URL` 传 API 根路径（如以 `/v1` 结尾），远程服务必须使用 HTTPS，密钥只通过环境变量或只读凭证文件提供，不会写入报告或 `manifest.json`。
 
-被测系统可通过 `--system` 在 `octop`（默认，支持 `--recall-mode recall|search`）、`no-memory`（下限基线）与 `full-context`（上限/裁判校准基线，可选 `--max-context-chars`）之间切换。示例：
+被测系统可通过 `--system` 在 `octop`（默认，支持 `--recall-mode recall|search`）、`no-memory`（下限基线）与 `full-context`（上限/裁判校准基线，可选 `--max-context-chars`）之间切换。TencentDB、MemOS 等外部系统用 `evidence --predictions` 导入同一截止点的排序证据，再用 `compare-evidence` 对照。示例：
 
 ```sh
 .venv/bin/python -m pure_memory run locomo --data datasets/prepared/locomo --users 1 --system no-memory --offline-score --out runs/locomo-nomem
+.venv/bin/python -m pure_memory evidence locomo --data datasets/prepared/locomo --predictions runs/tencentdb-locomo.json --k 5 --out runs/locomo-tencentdb
 .venv/bin/python -m pure_memory run locomo --data datasets/prepared/locomo --users 1 --model-config configs/models.example.toml --extractor-provider openai-compat --extractor gpt-4o-mini --judge-provider tencent-tokenhub --judge hy4-flash --out runs/locomo-custom
 ```
 
