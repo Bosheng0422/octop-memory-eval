@@ -1,1 +1,1 @@
-"""Evaluate Octop memory without generating answers or running an agent."""
+"""Compatibility package for the original pure_memory CLI."""

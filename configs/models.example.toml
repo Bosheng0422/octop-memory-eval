@@ -9,7 +9,8 @@
 provider = "ollama"
 model = "qwen3:4b"
 constrain_ids = false
-temperature = 0.0
+# 提炼的 temperature、max_tokens 由 octop-memory 决定。
+# reasoning = "inherit"  # 继承库默认。支持推理控制的新版本可指定 off 或 provider_default。
 
 [reader]
 provider = "ollama"
@@ -31,7 +32,6 @@ temperature = 0.0
 # model = "gpt-4o-mini"
 # model_heavy = "gpt-4o"
 # api_key_env = "EVAL_EXTRACTOR_API_KEY"
-# temperature = 0.0
 # input_price_per_1m = 0.15
 # output_price_per_1m = 0.60
 #
@@ -59,6 +59,11 @@ temperature = 0.0
 # [extractor]
 # provider = "tencent-tokenhub"
 # model = "hy4-flash"
+# api_key_env = "TOKENHUB_API_KEY"
+#
+# [reader]
+# provider = "tencent-tokenhub"
+# model = "hy4"
 # api_key_env = "TOKENHUB_API_KEY"
 #
 # [judge]
